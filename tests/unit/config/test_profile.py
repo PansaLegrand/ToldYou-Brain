@@ -11,6 +11,8 @@ from toldyou_brain.config import Profile, ProfileError, ProfileStatus, fingerpri
 
 REPO_ROOT = Path(__file__).resolve().parents[3]
 CORE70 = REPO_ROOT / "profiles" / "core70.toml"
+PULLBACK = REPO_ROOT / "profiles" / "core70-pullback.toml"
+REL_STRENGTH = REPO_ROOT / "profiles" / "core70-rs.toml"
 
 
 def _core70_data() -> dict[str, Any]:
@@ -24,43 +26,47 @@ def _with(section: str, key: str, value: object) -> dict[str, Any]:
     return data
 
 
-def test_core70_loads_with_exact_decimals() -> None:
-    profile = load_profile(CORE70)
-    assert profile.profile.name == "core70"
-    assert profile.profile.version == "0.2.0"
-    assert profile.profile.status is ProfileStatus.RESEARCH
-    assert profile.allocation.cash_floor == Decimal("0.30")
-    assert profile.sizing.risk_per_position == Decimal("0.006")
-    assert profile.regime.benchmark == "SPY"
-    assert len(profile.universe.leaders) == 12
-    assert "SPY" in profile.required_symbols
-    assert profile.warmup_sessions == 205
+def test_profiles_load_with_polymorphic_signals() -> None:
+    p_tm = load_profile(CORE70)
+    p_pb = load_profile(PULLBACK)
+    p_rs = load_profile(REL_STRENGTH)
+
+    assert p_tm.profile.version == "0.3.0"
+    assert p_tm.profile.status is ProfileStatus.RESEARCH
+    assert p_tm.signal.strategy == "trend-momentum"
+    assert p_pb.signal.strategy == "pullback-uptrend"
+    assert p_rs.signal.strategy == "relative-strength"
+    assert len(p_tm.universe.leaders) == 24
+    assert "BRK.B" in p_tm.universe.leaders
+    assert "SPY" in p_tm.required_symbols
+    assert p_tm.warmup_sessions == 205
 
 
 @pytest.mark.parametrize(
     ("section", "key", "value"),
     [
-        ("allocation", "cash_floor", Decimal("0.20")),  # 0.70 + 0.20 != 1
-        ("allocation", "refill_below", Decimal("0.80")),  # above target
-        ("allocation", "trim_above", Decimal("0.60")),  # below target
-        ("holdings", "min_positions", 12),  # > max_positions
-        ("sizing", "risk_per_position", Decimal("0.01")),  # > max risk
-        ("sizing", "min_position_weight", Decimal("0.20")),  # > max weight
-        ("sizing", "max_position_weight", Decimal("0.80")),  # > target exposure
-        ("concentration", "max_sector_weight", Decimal("0.90")),  # > target exposure
-        ("circuit_breaker", "reset_drawdown", Decimal("0.06")),  # >= trigger
-        ("circuit_breaker", "reduced_stock_exposure", Decimal("0.70")),  # not a reduction
+        ("allocation", "cash_floor", Decimal("0.20")),
+        ("allocation", "refill_below", Decimal("0.80")),
+        ("allocation", "trim_above", Decimal("0.60")),
+        ("holdings", "min_positions", 12),
+        ("sizing", "risk_per_position", Decimal("0.01")),
+        ("sizing", "min_position_weight", Decimal("0.20")),
+        ("sizing", "max_position_weight", Decimal("0.80")),
+        ("concentration", "max_sector_weight", Decimal("0.90")),
+        ("circuit_breaker", "reset_drawdown", Decimal("0.06")),
+        ("circuit_breaker", "reduced_stock_exposure", Decimal("0.70")),
         ("stops", "atr_multiple", Decimal("0")),
-        ("stops", "atr_multpile", Decimal("2")),  # typo: unknown keys rejected
+        ("stops", "atr_multpile", Decimal("2")),
         ("profile", "version", "1.0"),
         ("profile", "status", "yolo"),
         ("regime", "benchmark", "not a ticker"),
         ("regime", "benchmark", 123),
-        ("signal", "fast_ma_period", 60),  # >= slow_ma_period
-        ("universe", "leaders", {}),  # empty
-        ("universe", "leaders", {"AAPL": "Bad Sector"}),  # invalid sector slug
+        ("signal", "fast_ma_period", 60),
+        ("signal", "strategy", "unknown-strategy"),
+        ("universe", "leaders", {}),
+        ("universe", "leaders", {"AAPL": "Bad Sector"}),
         ("universe", "leaders", {"AAPL": 123}),
-        ("universe", "leaders", {"BRK-B": "finance", "BRK/B": "finance"}),  # duplicate canonical
+        ("universe", "leaders", {"BRK-B": "financials", "BRK/B": "financials"}),
     ],
 )
 def test_invalid_profiles_are_rejected(section: str, key: str, value: object) -> None:
@@ -68,14 +74,35 @@ def test_invalid_profiles_are_rejected(section: str, key: str, value: object) ->
         Profile.model_validate(_with(section, key, value))
 
 
+def test_polymorphic_signal_invariants() -> None:
+    with PULLBACK.open("rb") as h:
+        pb_data = tomllib.load(h, parse_float=Decimal)
+    pb_bad_ma = copy.deepcopy(pb_data)
+    pb_bad_ma["signal"]["anchor_ma_period"] = 150
+    with pytest.raises(ValidationError, match="anchor_ma_period"):
+        Profile.model_validate(pb_bad_ma)
+
+    pb_bad_rsi = copy.deepcopy(pb_data)
+    pb_bad_rsi["signal"]["rsi_min"] = Decimal("65")
+    with pytest.raises(ValidationError, match="rsi_min"):
+        Profile.model_validate(pb_bad_rsi)
+
+    with REL_STRENGTH.open("rb") as h:
+        rs_data = tomllib.load(h, parse_float=Decimal)
+    rs_bad = copy.deepcopy(rs_data)
+    rs_bad["signal"]["short_lookback"] = 80
+    with pytest.raises(ValidationError, match="short_lookback"):
+        Profile.model_validate(rs_bad)
+
+
 def test_positions_must_fit_at_min_weight() -> None:
-    data = _with("holdings", "max_positions", 20)  # 20 x 5% = 100% > 70%
+    data = _with("holdings", "max_positions", 20)
     with pytest.raises(ValidationError, match="must fit"):
         Profile.model_validate(data)
 
 
 def test_universe_must_have_at_least_min_positions() -> None:
-    data = _with("universe", "leaders", {"AAPL": "tech", "MSFT": "software"})
+    data = _with("universe", "leaders", {"AAPL": "technology", "MSFT": "technology"})
     with pytest.raises(ValidationError, match="min_positions"):
         Profile.model_validate(data)
 

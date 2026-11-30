@@ -7,7 +7,7 @@ Unknown keys are rejected so a typo can never silently fall back to a default.
 import re
 from decimal import Decimal
 from enum import StrEnum
-from typing import Annotated, Self
+from typing import Annotated, Literal, Self
 
 from pydantic import BaseModel, ConfigDict, Field, field_validator, model_validator
 
@@ -42,7 +42,7 @@ class ProfileMeta(_Section):
 
 
 class Universe(_Section):
-    """User-curated watchlist of liquid sector leaders."""
+    """User-curated watchlist of liquid North American industry leaders grouped by macro sector."""
 
     region: str = Field(pattern=_SLUG_RE)
     min_market_cap_usd: int = Field(ge=1_000_000_000)
@@ -66,20 +66,76 @@ class Universe(_Section):
         return dict(sorted(cleaned.items()))
 
 
-class SignalConfig(_Section):
-    """Parameters for the pluggable entry/thesis signal strategy."""
+class TrendMomentumConfig(_Section):
+    """Moving-average alignment plus medium-term momentum."""
 
-    strategy: str = Field(pattern=_SLUG_RE)
+    strategy: Literal["trend-momentum"] = "trend-momentum"
     fast_ma_period: int = Field(ge=2, le=250)
     slow_ma_period: int = Field(ge=5, le=500)
     momentum_lookback: int = Field(ge=5, le=500)
     thesis_break_below_slow_ma_pct: Fraction
+
+    @property
+    def required_bars(self) -> int:
+        return max(self.slow_ma_period, self.momentum_lookback + 1)
 
     @model_validator(mode="after")
     def _check(self) -> Self:
         if self.fast_ma_period >= self.slow_ma_period:
             raise ValueError("fast_ma_period must be < slow_ma_period")
         return self
+
+
+class PullbackUptrendConfig(_Section):
+    """Controlled RSI pullback + bounce entry inside a confirmed structural uptrend."""
+
+    strategy: Literal["pullback-uptrend"] = "pullback-uptrend"
+    anchor_ma_period: int = Field(ge=5, le=250)
+    trend_ma_period: int = Field(ge=20, le=500)
+    rsi_period: int = Field(ge=2, le=50)
+    rsi_min: Decimal = Field(gt=0, lt=100)
+    rsi_max: Decimal = Field(gt=0, lt=100)
+    thesis_break_below_trend_ma_pct: Fraction
+
+    @property
+    def required_bars(self) -> int:
+        return max(self.trend_ma_period, self.rsi_period * 3 + 1)
+
+    @model_validator(mode="after")
+    def _check(self) -> Self:
+        if self.anchor_ma_period >= self.trend_ma_period:
+            raise ValueError("anchor_ma_period must be < trend_ma_period")
+        if self.rsi_min >= self.rsi_max:
+            raise ValueError("rsi_min must be < rsi_max")
+        return self
+
+
+class RelativeStrengthConfig(_Section):
+    """Volatility-adjusted relative strength over the benchmark inside an uptrend."""
+
+    strategy: Literal["relative-strength"] = "relative-strength"
+    trend_ma_period: int = Field(ge=10, le=500)
+    short_lookback: int = Field(ge=5, le=250)
+    long_lookback: int = Field(ge=10, le=500)
+    vol_period: int = Field(ge=5, le=250)
+    min_excess_return: NonNegativeDecimal = Field(lt=1)
+    thesis_break_below_trend_ma_pct: Fraction
+
+    @property
+    def required_bars(self) -> int:
+        return max(self.trend_ma_period, self.long_lookback + 1, self.vol_period + 1)
+
+    @model_validator(mode="after")
+    def _check(self) -> Self:
+        if self.short_lookback >= self.long_lookback:
+            raise ValueError("short_lookback must be < long_lookback")
+        return self
+
+
+SignalConfig = Annotated[
+    TrendMomentumConfig | PullbackUptrendConfig | RelativeStrengthConfig,
+    Field(discriminator="strategy"),
+]
 
 
 class Allocation(_Section):
@@ -202,12 +258,11 @@ class Profile(_Section):
 
     @property
     def warmup_sessions(self) -> int:
-        """Extra historical sessions needed before ``evaluation_sessions`` so MAs/ATRs are warm."""
+        """Extra historical sessions needed before ``evaluation_sessions`` for warm indicators."""
         return (
             max(
                 self.regime.ma_period,
-                self.signal.slow_ma_period,
-                self.signal.momentum_lookback,
+                self.signal.required_bars,
                 self.stops.atr_period + 1,
                 self.take_profit.trail_ma_period,
             )

@@ -19,5 +19,11 @@ uses [Semantic Versioning](https://semver.org/).
 - Apache-2.0 `LICENSE`.
 - End-to-end vertical pipeline across all layers (`contracts`, `data`, `features`, `signals`,
   `portfolio`, `risk`, `engine`, `backtest`, `analytics`, `live`, and `cli` commands
-  `data ingest`, `backtest`, and `decide`) targeting user-curated North American ≥ \$10B sector
-  leaders over a 1-year window (`core70` `0.2.0`).
+  `data ingest`, `backtest`, `compare`, and `decide`).
+- Official NYSE (`XNYS`) calendar integration for missing-session checks and Friday/pre-holiday
+  `OrderIntent.valid_until` timestamps.
+- Raw unadjusted bars + `corporate_actions.parquet` storage, point-in-time backward split/dividend
+  adjustment inside `MarketView`, and ex-date share/stop split + dividend handling in `backtest`.
+- Polymorphic `[signal]` discriminated union and three comparable profiles (`core70` `0.3.0`,
+  `core70-pullback` `0.1.0`, `core70-rs` `0.1.0`) across 24 North American ≥ \$10B sub-industry
+  leaders, plus ADR-0008 for the Phase 6 HTTP Decision API.

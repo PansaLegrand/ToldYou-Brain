@@ -1,6 +1,7 @@
-"""Layer 7: performance, alpha/beta attribution, regime win-rate splits, and Markdown reports."""
+"""Layer 7: performance, alpha/beta attribution, regime splits, and comparison reports."""
 
 from collections import Counter
+from collections.abc import Sequence
 from decimal import Decimal
 from math import sqrt
 
@@ -76,7 +77,6 @@ def summarize_backtest(result: BacktestResult) -> BacktestSummary:
     rf_approx = 0.035
     sharpe_f = (mean_ann - rf_approx) / vol_f if vol_f > 1e-9 else 0.0
 
-    # Alpha / Beta against SPY over daily overlapping returns.
     aligned_port = port_rets[1:] if len(port_rets) > len(bm_rets) else port_rets
     if (
         len(aligned_port) > 2
@@ -164,7 +164,7 @@ def render_markdown_report(result: BacktestResult, summary: BacktestSummary) -> 
 | Final Equity | ${summary.final_equity:,.2f} | — |
 | Total Return | {summary.total_return:+.2%} | — |
 | Annualised Return (CAGR) | {summary.cagr:+.2%} | Target ≥ +15.00% |
-| Benchmark Return (SPY) | {summary.benchmark_return:+.2%} | — |
+| Benchmark Total Return (SPY) | {summary.benchmark_return:+.2%} | — |
 | Max Drawdown | {summary.max_drawdown:.2%} | Target ≤ 8.00% |
 | Annual Volatility | {summary.annual_volatility:.2%} | — |
 | Sharpe Ratio (rf≈3.5%) | {summary.sharpe} | — |
@@ -193,4 +193,36 @@ def render_markdown_report(result: BacktestResult, summary: BacktestSummary) -> 
     return report
 
 
-__all__ = ["BacktestSummary", "render_markdown_report", "summarize_backtest"]
+def render_comparison_table(rows: Sequence[tuple[BacktestResult, BacktestSummary]]) -> str:
+    """Render a side-by-side Markdown comparison table for multiple profiles on one snapshot."""
+    first_res, first_sum = rows[0]
+    grade = first_res.quality_grade.value
+    header_cols = (
+        "| Profile | CAGR | Max DD | Sharpe | Alpha / Beta | Avg Exp | "
+        "Slices | Win Rate | Payoff | Expectancy |"
+    )
+    lines = [
+        f"# Strategy Comparison (`{first_res.snapshot_id}`, grade: `{grade}`)",
+        "",
+        f"- **Window:** {first_sum.start_session} → {first_sum.end_session} "
+        f"({first_sum.sessions} sessions, SPY total return: {first_sum.benchmark_return:+.2%})",
+        "",
+        header_cols,
+        "| --- | --- | --- | --- | --- | --- | --- | --- | --- | --- |",
+    ]
+    for res, s in rows:
+        lines.append(
+            f"| `{res.profile_name}` ({res.profile_version}) | {s.cagr:+.2%} | "
+            f"{s.max_drawdown:.2%} | {s.sharpe} | {s.alpha_annual:+.2%} / {s.beta} | "
+            f"{s.avg_exposure:.1%} | {s.closed_trades} | {s.win_rate:.1%} | "
+            f"{s.payoff_ratio} | {s.expectancy_pct:+.2%} |"
+        )
+    return "\n".join(lines) + "\n"
+
+
+__all__ = [
+    "BacktestSummary",
+    "render_comparison_table",
+    "render_markdown_report",
+    "summarize_backtest",
+]

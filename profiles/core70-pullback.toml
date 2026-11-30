@@ -1,0 +1,99 @@
+# core70-pullback: identical risk/cash/universe mandate to core70, using `pullback-uptrend`
+# signal (buying controlled RSI dips turning up inside structural uptrends).
+
+[profile]
+name = "core70-pullback"
+version = "0.1.0"
+status = "research"
+description = "Core70 risk envelope with controlled RSI pullback-bounce entries in structural uptrends."
+
+[universe]
+region = "north-america"
+min_market_cap_usd = 10000000000
+
+[universe.leaders]
+AAPL = "technology"
+AMGN = "healthcare"
+AMZN = "consumer-discretionary"
+"BRK.B" = "financials"
+CAT = "industrials"
+COP = "energy"
+COST = "consumer-staples"
+GE = "industrials"
+GOOGL = "communication"
+HD = "consumer-discretionary"
+JPM = "financials"
+LIN = "materials"
+LLY = "healthcare"
+MCD = "consumer-discretionary"
+META = "communication"
+MSFT = "technology"
+NEE = "utilities"
+NFLX = "communication"
+NVDA = "technology"
+PG = "consumer-staples"
+UNH = "healthcare"
+UNP = "industrials"
+V = "financials"
+XOM = "energy"
+
+[signal]
+strategy = "pullback-uptrend"
+anchor_ma_period = 40
+trend_ma_period = 120
+rsi_period = 14
+rsi_min = 38.0
+rsi_max = 60.0
+thesis_break_below_trend_ma_pct = 0.04
+
+[allocation]
+target_stock_exposure = 0.70
+cash_floor = 0.30
+trim_above = 0.75
+refill_below = 0.65
+cash_yield_series = "FRED:DTB3"
+
+[holdings]
+min_positions = 8
+max_positions = 10
+
+[sizing]
+risk_per_position = 0.006
+max_risk_per_position = 0.008
+min_position_weight = 0.05
+max_position_weight = 0.10
+
+[concentration]
+max_sector_weight = 0.25
+max_names_per_sector = 3
+
+[stops]
+atr_period = 20
+atr_multiple = 2.25
+time_stop_sessions = 60
+thesis_stop = true
+
+[take_profit]
+stage1_r_multiple = 1.5
+stage1_fraction = 0.5
+breakeven_after_stage1 = true
+trail_atr_multiple = 2.0
+trail_ma_period = 20
+
+[circuit_breaker]
+drawdown_trigger = 0.05
+reduced_stock_exposure = 0.35
+reset_drawdown = 0.03
+reset_on_regime = true
+rerisk_steps = 2
+
+[regime]
+benchmark = "SPY"
+ma_period = 200
+
+[backtest]
+evaluation_sessions = 252
+initial_cash = 100000
+slippage_bps = 5
+commission_per_share = 0.005
+min_commission = 1.00

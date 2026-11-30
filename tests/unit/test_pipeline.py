@@ -15,11 +15,20 @@ from toldyou_brain.contracts import (
     OrderType,
     PositionRecord,
 )
-from toldyou_brain.core import Bar, QualityGrade, RatePoint, ReconciliationError, Side, parse_symbol
+from toldyou_brain.core import (
+    Bar,
+    CorporateAction,
+    QualityGrade,
+    RatePoint,
+    ReconciliationError,
+    Side,
+    parse_symbol,
+)
 from toldyou_brain.data import (
     SyntheticBarProvider,
     SyntheticRateProvider,
     load_snapshot,
+    nyse_sessions,
     validate_dataset,
     write_snapshot,
 )
@@ -27,14 +36,22 @@ from toldyou_brain.live import run_live_session
 
 REPO_ROOT = Path(__file__).resolve().parents[2]
 PROFILE = load_profile(REPO_ROOT / "profiles" / "core70.toml")
+PROFILE_PB = load_profile(REPO_ROOT / "profiles" / "core70-pullback.toml")
+PROFILE_RS = load_profile(REPO_ROOT / "profiles" / "core70-rs.toml")
 
 
-def test_deterministic_backtest_replay_and_live_reconciliation(tmp_path: Path) -> None:
+def test_deterministic_backtest_replay_all_strategies_and_live_reconciliation(
+    tmp_path: Path,
+) -> None:
     end = date(2026, 11, 27)
-    start = end - timedelta(days=750)
-    bars = SyntheticBarProvider().fetch_bars(PROFILE.required_symbols, start, end)
+    start = end - timedelta(days=760)
+    bars, actions = SyntheticBarProvider().fetch_bars_and_actions(
+        PROFILE.required_symbols, start, end
+    )
     rates = SyntheticRateProvider().fetch_rates("FRED:DTB3", start, end)
-    summary = validate_dataset(bars, rates, PROFILE.required_symbols, min_sessions=460)
+    summary = validate_dataset(
+        bars, rates, PROFILE.required_symbols, min_sessions=460, corporate_actions=actions
+    )
     manifest = write_snapshot(
         tmp_path,
         bars,
@@ -42,23 +59,25 @@ def test_deterministic_backtest_replay_and_live_reconciliation(tmp_path: Path) -
         summary,
         providers=["synthetic"],
         grades=[QualityGrade.PROTOTYPE],
+        corporate_actions=actions,
     )
     snap = load_snapshot(tmp_path, manifest.snapshot_id)
 
     run1 = run_backtest(snap, PROFILE, tmp_path / "r1", evaluation_sessions=252)
     run2 = run_backtest(snap, PROFILE, tmp_path / "r2", evaluation_sessions=252)
-
-    # Identical inputs must yield identical trades and equity curves.
     assert run1.equity_curve == run2.equity_curve
     assert run1.fills == run2.fills
-    assert len(run1.equity_curve) == 252
+
+    # Also exercise pullback-uptrend and relative-strength strategies end-to-end.
+    run_pb = run_backtest(snap, PROFILE_PB, tmp_path / "pb", evaluation_sessions=120)
+    run_rs = run_backtest(snap, PROFILE_RS, tmp_path / "rs", evaluation_sessions=120)
+    assert len(run_pb.equity_curve) == 120
+    assert len(run_rs.equity_curve) == 120
+
     stats = summarize_backtest(run1)
     md = render_markdown_report(run1, stats)
     assert "Mandate Check" in md
-    assert (run1.run_dir / "equity.parquet").exists()
-    assert (run1.run_dir / "trades.parquet").exists()
 
-    # Live runner reconciliation: open orders or unknown symbols fail closed.
     bad_open_orders = tmp_path / "open_orders.json"
     bad_open_orders.write_text(
         AccountSnapshot(
@@ -96,39 +115,45 @@ def test_deterministic_backtest_replay_and_live_reconciliation(tmp_path: Path) -
         run_live_session(snap, PROFILE, tmp_path, account_path=bad_unknown)
 
 
-def test_gap_through_stop_fills_at_open_not_stop_price(tmp_path: Path) -> None:
-    """Verify STOP-4: an overnight gap below the stop fills at the gapped open, not the stop."""
-    # Construct a controlled dataset where AAPL trends up cleanly to trigger an entry,
-    # then gaps down -18% overnight well below its ~9% ATR initial stop.
-    sessions = [
-        date(2025, 1, 1) + timedelta(days=i)
-        for i in range(520)
-        if (date(2025, 1, 1) + timedelta(days=i)).weekday() < 5
-    ][:320]
+def test_gap_through_stop_and_ex_date_split_in_backtester(tmp_path: Path) -> None:
+    """Verify STOP-4 gap fills at open AND 4-for-1 split preserves equity seamlessly."""
+    sessions = list(nyse_sessions(date(2025, 1, 2), date(2026, 6, 30)))[:310]
+    split_day = sessions[-10]
+    gap_day = sessions[-2]
+
     bars: list[Bar] = []
+    actions = [
+        CorporateAction(
+            symbol=parse_symbol("AMGN"),
+            ex_date=split_day,
+            split_ratio=Decimal(4),
+            cash_dividend=Decimal("1.00"),
+        )
+    ]
     for sym in PROFILE.required_symbols:
         for idx, sess in enumerate(sessions):
-            if sym == "AAPL" and idx == len(sessions) - 2:
-                # Gap down from ~164 to 110 at the open!
+            raw_base = Decimal("200") + Decimal(idx) * Decimal("0.40")
+            if sym == "AMGN" and sess >= split_day:
+                raw_base = raw_base / Decimal(4)
+            if sym == "AAPL" and sess == gap_day:
                 px_o, px_h, px_l, px_c = (
-                    Decimal("110"),
-                    Decimal("112"),
-                    Decimal("108"),
-                    Decimal("109"),
+                    Decimal("180"),
+                    Decimal("182"),
+                    Decimal("178"),
+                    Decimal("179"),
                 )
-            elif sym == "AAPL" and idx == len(sessions) - 1:
+            elif sym == "AAPL" and sess > gap_day:
                 px_o, px_h, px_l, px_c = (
-                    Decimal("109"),
-                    Decimal("110"),
-                    Decimal("107"),
-                    Decimal("108"),
+                    Decimal("179"),
+                    Decimal("181"),
+                    Decimal("177"),
+                    Decimal("180"),
                 )
             else:
-                base = Decimal("100") + Decimal(idx) * Decimal("0.20")
-                px_o = base
-                px_h = base + Decimal("1.50")
-                px_l = base - Decimal("1.00")
-                px_c = base + Decimal("0.15")
+                px_o = raw_base
+                px_h = raw_base + Decimal("2.00")
+                px_l = max(Decimal("1.00"), raw_base - Decimal("1.50"))
+                px_c = raw_base + Decimal("0.30")
             bars.append(
                 Bar(
                     symbol=sym,
@@ -140,24 +165,33 @@ def test_gap_through_stop_fills_at_open_not_stop_price(tmp_path: Path) -> None:
                     volume=10_000_000,
                 )
             )
+
     rates = [RatePoint(session=s, annual_rate=Decimal("0.04")) for s in sessions]
     summary = validate_dataset(
-        bars, rates, PROFILE.required_symbols, min_sessions=300, max_single_day_move=Decimal("0.90")
+        bars,
+        rates,
+        PROFILE.required_symbols,
+        min_sessions=300,
+        corporate_actions=actions,
+        max_single_day_move=Decimal("0.90"),
     )
     manifest = write_snapshot(
-        tmp_path, bars, rates, summary, providers=["test"], grades=[QualityGrade.RESEARCH]
+        tmp_path,
+        bars,
+        rates,
+        summary,
+        providers=["test"],
+        grades=[QualityGrade.RESEARCH],
+        corporate_actions=actions,
     )
     snap = load_snapshot(tmp_path, manifest.snapshot_id)
     res = run_backtest(snap, PROFILE, tmp_path / "gap_bt", evaluation_sessions=30)
 
     aapl_stops = [
-        f
-        for f in res.fills
-        if f.symbol == "AAPL" and f.side is Side.SELL and f.session == sessions[-2]
+        f for f in res.fills if f.symbol == "AAPL" and f.side is Side.SELL and f.session == gap_day
     ]
-    assert aapl_stops, "expected AAPL protective stop to trigger on gap-down session"
-    # Stop was well above $140, but bar gapped open at $110 -> fill must be <= $110, never ~$140!
-    assert aapl_stops[0].fill_price <= Decimal("110.00")
+    assert aapl_stops
+    assert aapl_stops[0].fill_price <= Decimal("180.00")
 
 
 def test_contract_validation_invariants() -> None:

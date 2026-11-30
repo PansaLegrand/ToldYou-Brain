@@ -1,6 +1,7 @@
 """Layer 7: event-driven daily backtester wrapping ``engine.decide()``."""
 
 import json
+from datetime import date
 from decimal import Decimal
 from pathlib import Path
 
@@ -50,6 +51,75 @@ def _sell_fill_price(raw_price: Decimal, slippage_bps: Decimal) -> Decimal:
     return round_to_tick(max(PENNY, slipped), Rounding.DOWN)
 
 
+def _apply_ex_date_actions(
+    session: date,
+    positions: dict[Symbol, PositionRecord],
+    surviving_meta: dict[Symbol, PositionRecord],
+    history: MarketHistory,
+) -> tuple[Decimal, dict[Symbol, Decimal]]:
+    """Apply cash dividends and share splits on ``ex_date == session`` before open fills.
+
+    Returns ``(dividend_and_fractional_cash, split_ratios_applied_today)``.
+    """
+    added_cash = Decimal(0)
+    split_ratios: dict[Symbol, Decimal] = {}
+
+    for sym in sorted(positions.keys()):
+        act = history.action_on(sym, session)
+        if act is None:
+            continue
+        pos = positions[sym]
+        if act.cash_dividend > 0:
+            added_cash += Decimal(pos.quantity) * act.cash_dividend
+
+        if act.split_ratio != Decimal(1):
+            ratio = act.split_ratio
+            split_ratios[sym] = ratio
+            exact_qty = Decimal(pos.quantity) * ratio
+            new_qty = int(exact_qty)
+            frac = exact_qty - Decimal(new_qty)
+            raw_bar = history.bar_on(sym, session)
+            if frac > 0 and raw_bar is not None:
+                added_cash += frac * raw_bar.open
+
+            if new_qty <= 0:
+                del positions[sym]
+                surviving_meta.pop(sym, None)
+                continue
+
+            new_entry = max(PENNY, (pos.entry_price / ratio).quantize(Decimal("0.0001")))
+            new_init = round_to_tick(max(PENNY, pos.initial_stop / ratio), Rounding.DOWN)
+            if new_init >= new_entry:
+                new_init = max(PENNY, new_entry - PENNY)
+            new_cur = round_to_tick(max(PENNY, pos.current_stop / ratio), Rounding.DOWN)
+            new_high = max(new_entry, (pos.highest_close / ratio).quantize(Decimal("0.0001")))
+
+            positions[sym] = pos.model_copy(
+                update={
+                    "quantity": new_qty,
+                    "entry_price": new_entry,
+                    "initial_stop": new_init,
+                    "current_stop": new_cur,
+                    "highest_close": new_high,
+                }
+            )
+            if sym in surviving_meta:
+                meta = surviving_meta[sym]
+                meta_cur = round_to_tick(max(PENNY, meta.current_stop / ratio), Rounding.DOWN)
+                meta_high = max(new_entry, (meta.highest_close / ratio).quantize(Decimal("0.0001")))
+                surviving_meta[sym] = meta.model_copy(
+                    update={
+                        "quantity": max(1, int(Decimal(meta.quantity) * ratio)),
+                        "entry_price": new_entry,
+                        "initial_stop": new_init,
+                        "current_stop": meta_cur,
+                        "highest_close": meta_high,
+                    }
+                )
+
+    return added_cash, split_ratios
+
+
 def run_backtest(
     snapshot: LoadedSnapshot,
     profile: Profile,
@@ -57,7 +127,7 @@ def run_backtest(
     evaluation_sessions: int | None = None,
 ) -> BacktestResult:
     """Run an event-driven daily simulation over ``evaluation_sessions`` of ``snapshot``."""
-    history = MarketHistory(snapshot.bars, snapshot.rates)
+    history = MarketHistory(snapshot.bars, snapshot.rates, snapshot.corporate_actions)
     all_sessions = history.sessions
     eval_len = evaluation_sessions or profile.backtest.evaluation_sessions
     if len(all_sessions) < eval_len:
@@ -66,6 +136,12 @@ def run_backtest(
         )
 
     sim_sessions = all_sessions[-eval_len:]
+    # Total-return benchmark series across the evaluation window for fair alpha/beta comparison.
+    end_bench_bars = history.view(sim_sessions[-1]).bars(
+        profile.regime.benchmark, lookback=eval_len, adjusted=True
+    )
+    bench_tr_map: dict[date, Decimal] = {b.session: b.close for b in end_bench_bars}
+
     prof_fp = fingerprint(profile)
     short_fp = prof_fp.removeprefix("sha256:")[:10]
     run_id = (
@@ -91,19 +167,34 @@ def run_backtest(
     for session in sim_sessions:
         view = history.view(as_of=session)
         regime_now = queued_decision.regime_bullish if queued_decision is not None else False
+        surviving_meta = (
+            {p.symbol: p for p in queued_decision.surviving_positions}
+            if queued_decision is not None
+            else {}
+        )
 
-        # 1. Execute queued orders from prior close at today's open (sells first, then buys).
+        # 0. Apply splits and cash dividends effective on today's ex_date.
+        div_cash, split_ratios = _apply_ex_date_actions(
+            session=session,
+            positions=positions,
+            surviving_meta=surviving_meta,
+            history=history,
+        )
+        cash += div_cash
+
+        # 1. Execute queued orders from prior close at today's raw open (sells first, then buys).
         if queued_decision is not None:
             sell_intents = [i for i in queued_decision.intents if i.side is Side.SELL]
             buy_intents = [i for i in queued_decision.intents if i.side is Side.BUY]
-            surviving_meta = {p.symbol: p for p in queued_decision.surviving_positions}
 
             for intent in sell_intents:
                 pos = positions.get(intent.symbol)
                 bar = history.bar_on(intent.symbol, session)
                 if pos is None or bar is None:
                     continue
-                qty = min(pos.quantity, intent.quantity)
+                ratio = split_ratios.get(intent.symbol, Decimal(1))
+                scaled_intent_qty = max(1, int(Decimal(intent.quantity) * ratio))
+                qty = min(pos.quantity, scaled_intent_qty)
                 if qty <= 0:
                     continue
                 fill_px = _sell_fill_price(bar.open, bt.slippage_bps)
@@ -163,8 +254,11 @@ def run_backtest(
                 bar = history.bar_on(intent.symbol, session)
                 if bar is None:
                     continue
+                act_today = history.action_on(intent.symbol, session)
+                b_ratio = act_today.split_ratio if act_today is not None else Decimal(1)
+                desired_qty = max(1, int(Decimal(intent.quantity) * b_ratio))
+
                 fill_px = _buy_fill_price(bar.open, bt.slippage_bps)
-                # Respect cash floor on gap-ups so cash never dips below 30% of current HWM/cash.
                 est_equity = cash + sum(
                     (
                         Decimal(p.quantity) * (history.bar_on(p.symbol, session) or bar).open
@@ -175,7 +269,7 @@ def run_backtest(
                 min_cash = est_equity * profile.allocation.cash_floor
                 spendable = max(Decimal(0), cash - min_cash - bt.min_commission)
                 affordable = floor_shares(spendable, fill_px + bt.commission_per_share)
-                qty = min(intent.quantity, affordable)
+                qty = min(desired_qty, affordable)
                 if qty <= 0:
                     continue
                 comm = _commission(qty, bt.commission_per_share, bt.min_commission)
@@ -184,9 +278,13 @@ def run_backtest(
                     continue
                 cash -= total_cost
 
-                ref_close_bars = view.bars(intent.symbol, lookback=2)
+                ref_close_bars = view.bars(intent.symbol, lookback=2, adjusted=True)
                 prev_close = ref_close_bars[-2].close if len(ref_close_bars) >= 2 else fill_px
-                planned_stop = intent.protective_stop or (fill_px * Decimal("0.90"))
+                planned_stop = (
+                    (intent.protective_stop / b_ratio)
+                    if intent.protective_stop is not None
+                    else (fill_px * Decimal("0.90"))
+                )
                 stop_dist = max(PENNY, prev_close - planned_stop)
                 raw_stop = max(PENNY, fill_px - stop_dist)
                 init_stop = round_to_tick(raw_stop, Rounding.DOWN)
@@ -223,7 +321,6 @@ def run_backtest(
             bar = history.bar_on(sym, session)
             if bar is None or bar.low > pos.current_stop:
                 continue
-            # Do not gap-fill at open on the exact session the position entered at open.
             entered_today = pos.entry_session == session
             raw_exit = (
                 bar.open
@@ -276,7 +373,7 @@ def run_backtest(
             )
             del positions[sym]
 
-        # 3. Close: accrue daily T-bill yield on uninvested cash and mark portfolio to close.
+        # 3. Close: accrue daily T-bill yield on uninvested cash and mark portfolio to raw close.
         daily_rate = view.cash_rate() / _TRADING_DAYS_PER_YEAR
         cash = (cash * (Decimal(1) + daily_rate)).quantize(Decimal("0.0001"))
 
@@ -307,8 +404,10 @@ def run_backtest(
         rerisk_step = decision.breaker.rerisk_step
         queued_decision = decision
 
-        bench_bar = view.latest_bar(profile.regime.benchmark)
-        bench_close = bench_bar.close if bench_bar is not None else Decimal(1)
+        bench_bar = view.latest_bar(profile.regime.benchmark, adjusted=True)
+        bench_close = bench_tr_map.get(
+            session, bench_bar.close if bench_bar is not None else Decimal(1)
+        )
         exposure = (
             (stock_val / total_eq).quantize(Decimal("0.0001")) if total_eq > 0 else Decimal(0)
         )
@@ -329,7 +428,6 @@ def run_backtest(
         )
         decision_lines.append(json.dumps(decision.model_dump(mode="json"), sort_keys=True))
 
-    # Write deterministic run artefacts.
     manifest_doc = {
         "run_id": run_id,
         "kind": "backtest",

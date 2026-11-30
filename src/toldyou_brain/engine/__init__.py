@@ -1,6 +1,5 @@
 """Layer 6: pure decision engine shared identically by backtesting and live runs."""
 
-from datetime import UTC, datetime, timedelta
 from decimal import Decimal
 
 from pydantic import BaseModel, ConfigDict
@@ -14,7 +13,7 @@ from toldyou_brain.contracts import (
     PositionRecord,
 )
 from toldyou_brain.core import Side, Symbol
-from toldyou_brain.data import MarketView
+from toldyou_brain.data import MarketView, decision_timestamps_utc
 from toldyou_brain.features import atr, is_regime_bullish, sma
 from toldyou_brain.portfolio import SizedEntry, select_entries, size_position
 from toldyou_brain.risk import (
@@ -23,7 +22,7 @@ from toldyou_brain.risk import (
     evaluate_position_risk,
     plan_exposure_reductions,
 )
-from toldyou_brain.signals import get_strategy
+from toldyou_brain.signals import evaluate_signals
 
 
 class Decision(BaseModel):
@@ -51,8 +50,7 @@ def decide(
     """Compute target state and order intents from ``view``, ``account``, and ``profile``."""
     session = view.as_of
     effective_run_id = run_id or f"{session.isoformat()}-{profile.profile.name}"
-    created_at = datetime(session.year, session.month, session.day, 21, 30, tzinfo=UTC)
-    valid_until = created_at + timedelta(hours=24)
+    created_at, valid_until = decision_timestamps_utc(session)
     strategy_tag = f"{profile.profile.name}/{profile.signal.strategy}"
 
     mark_prices: dict[Symbol, Decimal] = {}
@@ -78,8 +76,12 @@ def decide(
     )
 
     leaders = sorted(profile.universe.leaders.keys())
-    strategy = get_strategy(profile.signal.strategy)
-    assessments = strategy.evaluate(view, leaders, profile.signal)
+    assessments = evaluate_signals(
+        view=view,
+        symbols=leaders,
+        config=profile.signal,
+        benchmark=profile.regime.benchmark,
+    )
 
     intents: list[OrderIntent] = []
     surviving: list[PositionRecord] = []

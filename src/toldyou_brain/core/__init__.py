@@ -18,6 +18,7 @@ from toldyou_brain.core.money import (
 from toldyou_brain.core.types import (
     QUALITY_RANK,
     Bar,
+    CorporateAction,
     ExitReason,
     QualityGrade,
     RatePoint,
@@ -32,6 +33,7 @@ __all__ = [
     "QUALITY_RANK",
     "SUB_PENNY",
     "Bar",
+    "CorporateAction",
     "DataQualityError",
     "ExitReason",
     "LookAheadError",

@@ -9,10 +9,16 @@ from math import ceil
 from pathlib import Path
 
 from toldyou_brain import __version__
-from toldyou_brain.analytics import render_markdown_report, summarize_backtest
+from toldyou_brain.analytics import (
+    BacktestSummary,
+    render_comparison_table,
+    render_markdown_report,
+    summarize_backtest,
+)
 from toldyou_brain.backtest import run_backtest
 from toldyou_brain.config import ProfileError, fingerprint, load_profile
-from toldyou_brain.core import ToldYouError
+from toldyou_brain.contracts import BacktestResult
+from toldyou_brain.core import Symbol, ToldYouError
 from toldyou_brain.data import (
     BarProvider,
     CsvDirBarProvider,
@@ -23,6 +29,7 @@ from toldyou_brain.data import (
     SyntheticRateProvider,
     YFinanceBarProvider,
     load_snapshot,
+    nyse_sessions,
     resolve_data_dir,
     validate_dataset,
     write_snapshot,
@@ -70,11 +77,13 @@ def _cmd_profile_fingerprint(args: argparse.Namespace) -> int:
     return 0
 
 
-def _select_providers(provider_name: str, csv_dir: Path | None) -> tuple[BarProvider, RateProvider]:
+def _select_providers(
+    provider_name: str, data_dir: Path, csv_dir: Path | None
+) -> tuple[BarProvider, RateProvider]:
     if provider_name == "synthetic":
         return SyntheticBarProvider(), SyntheticRateProvider()
     if provider_name == "yfinance":
-        return YFinanceBarProvider(), FredCsvRateProvider()
+        return YFinanceBarProvider(cache_dir=data_dir / "raw" / "yfinance"), FredCsvRateProvider()
     if provider_name == "csv":
         if csv_dir is None:
             raise ToldYouError("--csv-dir is required when --provider=csv")
@@ -82,31 +91,41 @@ def _select_providers(provider_name: str, csv_dir: Path | None) -> tuple[BarProv
     raise ToldYouError(f"unsupported provider: {provider_name}")
 
 
+def _latest_completed_nyse_session(anchor: date) -> date:
+    recent = nyse_sessions(anchor - timedelta(days=14), anchor)
+    return recent[-1] if recent else anchor
+
+
 def _cmd_data_ingest(args: argparse.Namespace) -> int:
     try:
-        profile = load_profile(args.profile)
+        profiles = [load_profile(p) for p in args.profile]
         data_dir = resolve_data_dir(args.data_dir)
-        end_date = (
+        raw_end = (
             date.fromisoformat(args.end)
             if args.end is not None
             else datetime.now(tz=UTC).date() - timedelta(days=1)
         )
-        eval_sessions = args.sessions or profile.backtest.evaluation_sessions
-        min_sessions = eval_sessions + profile.warmup_sessions
-        calendar_days = ceil(min_sessions * 1.58) + 15
+        end_date = _latest_completed_nyse_session(raw_end)
+
+        min_sessions = max(
+            (args.sessions or prof.backtest.evaluation_sessions) + prof.warmup_sessions
+            for prof in profiles
+        )
+        calendar_days = ceil(min_sessions * 1.60) + 20
         start_date = end_date - timedelta(days=calendar_days)
 
-        bar_provider, rate_provider = _select_providers(args.provider, args.csv_dir)
-        symbols = profile.required_symbols
-        bars = bar_provider.fetch_bars(symbols, start=start_date, end=end_date)
+        bar_provider, rate_provider = _select_providers(args.provider, data_dir, args.csv_dir)
+        symbols: list[Symbol] = sorted({sym for prof in profiles for sym in prof.required_symbols})
+        bars, actions = bar_provider.fetch_bars_and_actions(symbols, start=start_date, end=end_date)
         rates = rate_provider.fetch_rates(
-            profile.allocation.cash_yield_series, start=start_date, end=end_date
+            profiles[0].allocation.cash_yield_series, start=start_date, end=end_date
         )
         summary = validate_dataset(
             bars=bars,
             rates=rates,
             required_symbols=symbols,
             min_sessions=min_sessions,
+            corporate_actions=actions,
         )
         manifest = write_snapshot(
             data_dir=data_dir,
@@ -115,6 +134,7 @@ def _cmd_data_ingest(args: argparse.Namespace) -> int:
             summary=summary,
             providers=[bar_provider.name, rate_provider.name],
             grades=[bar_provider.quality_grade, rate_provider.quality_grade],
+            corporate_actions=actions,
         )
     except ToldYouError as exc:
         print(f"FAIL {exc}", file=sys.stderr)
@@ -123,7 +143,7 @@ def _cmd_data_ingest(args: argparse.Namespace) -> int:
     print(
         f"OK   snapshot={manifest.snapshot_id} grade={manifest.quality_grade.value} "
         f"symbols={summary.symbol_count} bars={summary.total_bars} "
-        f"range={summary.first_session}..{summary.last_session}"
+        f"actions={summary.corporate_actions} range={summary.first_session}..{summary.last_session}"
     )
     return 0
 
@@ -147,6 +167,30 @@ def _cmd_backtest(args: argparse.Namespace) -> int:
 
     print(report)
     print(f"Artefacts written to: {result.run_dir}")
+    return 0
+
+
+def _cmd_compare(args: argparse.Namespace) -> int:
+    try:
+        profiles = [load_profile(p) for p in args.profiles]
+        data_dir = resolve_data_dir(args.data_dir)
+        snapshot = load_snapshot(data_dir, snapshot_id=args.snapshot)
+        rows: list[tuple[BacktestResult, BacktestSummary]] = []
+        for profile in profiles:
+            res = run_backtest(
+                snapshot=snapshot,
+                profile=profile,
+                data_dir=data_dir,
+                evaluation_sessions=args.sessions,
+            )
+            summ = summarize_backtest(res)
+            render_markdown_report(res, summ)
+            rows.append((res, summ))
+    except ToldYouError as exc:
+        print(f"FAIL {exc}", file=sys.stderr)
+        return 1
+
+    print(render_comparison_table(rows), end="")
     return 0
 
 
@@ -205,7 +249,7 @@ def build_parser() -> argparse.ArgumentParser:
     data = commands.add_parser("data", help="ingest and snapshot market data")
     data_commands = data.add_subparsers(dest="data_command", required=True)
     ingest = data_commands.add_parser("ingest", help="fetch bars + rates and freeze a snapshot")
-    ingest.add_argument("--profile", required=True, type=Path)
+    ingest.add_argument("--profile", required=True, nargs="+", type=Path)
     ingest.add_argument(
         "--provider",
         choices=("yfinance", "synthetic", "csv"),
@@ -224,6 +268,13 @@ def build_parser() -> argparse.ArgumentParser:
     bt.add_argument("--sessions", type=int, default=None, help="override evaluation sessions")
     bt.add_argument("--data-dir", type=Path, default=None)
     bt.set_defaults(handler=_cmd_backtest)
+
+    cmp = commands.add_parser("compare", help="compare multiple profiles on the same snapshot")
+    cmp.add_argument("profiles", nargs="+", type=Path)
+    cmp.add_argument("--snapshot", type=str, default=None, help="snapshot id (default: latest)")
+    cmp.add_argument("--sessions", type=int, default=None, help="override evaluation sessions")
+    cmp.add_argument("--data-dir", type=Path, default=None)
+    cmp.set_defaults(handler=_cmd_compare)
 
     dec = commands.add_parser("decide", help="emit next-session order intents from latest snapshot")
     dec.add_argument("--profile", required=True, type=Path)

@@ -15,6 +15,7 @@ classifiers = [
     "Typing :: Typed",
 ]
 dependencies = [
+    "exchange-calendars>=4.5",
     "polars>=1.12",
     "pyarrow>=18.0",
     "pydantic>=2.9,<3",

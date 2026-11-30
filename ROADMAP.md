@@ -6,13 +6,13 @@ criteria; a phase is not done until they all pass.
 
 ```mermaid
 flowchart LR
-    P0["P0<br/>Foundation"] --> P1["P1<br/>Data"]
-    P1 --> P2["P2<br/>Risk primitives"]
-    P2 --> P3["P3<br/>Portfolio & risk engine"]
+    P0["P0<br/>Foundation"] --> P1["P1<br/>Data & Calendar"]
+    P1 --> P2["P2<br/>Risk Primitives"]
+    P2 --> P3["P3<br/>Portfolio & Risk Engine"]
     P3 --> P4["P4<br/>Backtester"]
-    P4 --> P5["P5<br/>Strategies & validation"]
-    P5 --> P6["P6<br/>Live brain (paper)"]
-    P6 --> P7["P7<br/>Open-source release"]
+    P4 --> P5["P5<br/>Multi-Strategy & Validation"]
+    P5 --> P6["P6<br/>HTTP Decision API"]
+    P6 --> P7["P7<br/>Open-Source Release"]
 ```
 
 Status legend: ⬜ not started · 🟨 in progress · ✅ done
@@ -26,50 +26,47 @@ Make the repo something you can trust to grow.
 - ✅ README and roadmap
 - ✅ Foundation design docs: [architecture](docs/architecture.md), [data](docs/data.md),
   [backtesting](docs/backtesting.md), [reproducibility](docs/reproducibility.md)
-- ✅ ADRs 0001–0007 (brain/executor split, file storage, data providers, own backtester,
-  Decimal, versioned profiles, time and calendar)
+- ✅ ADRs 0001–0008 (brain/executor split, file storage, data providers, own backtester,
+  Decimal, versioned profiles, time and calendar, HTTP decision API)
 - ✅ Strategy documentation workflow: spec + changelog per profile, enforced by tests
 - ✅ `pyproject.toml` with `uv`, Python 3.12, `src/` layout, `uv.lock`
 - ✅ Tooling: ruff (lint + format), mypy `--strict`, pytest, hypothesis, pre-commit
 - ✅ CI (GitHub Actions): lint → format → type-check → test with coverage → profile validation
-- ✅ Core domain types: `Symbol`, `Side`, `Bar`, Decimal money and tick helpers
+- ✅ Core domain types: `Symbol`, `Side`, `Bar`, `CorporateAction`, `RatePoint`, Decimal helpers
 - ✅ Profile schema (pydantic, strict), loader, fingerprint, `profiles/core70.toml`, `toldyou` CLI
 - ✅ Architecture tests: layer imports, no wall clock in decision code, docs links resolve
-- ✅ `CONTRIBUTING.md`, `SECURITY.md`, `AGENTS.md`, `CHANGELOG.md`, PR template
-- ✅ License chosen (`Apache-2.0`)
+- ✅ `CONTRIBUTING.md`, `SECURITY.md`, `AGENTS.md`, `CHANGELOG.md`, PR template, Apache-2.0 `LICENSE`
 - ⬜ First CI run green on GitHub (deferred while repo stays local)
 
-**Exit criteria:** `uv run pytest`, `ruff check`, and `mypy` pass in CI on an empty skeleton;
-loading `core70.toml` with an invalid value (e.g. cash floor 20%) fails with a clear error.
-*(Met locally.)*
-
 ---
 
-## Phase 1 — Data layer 🟨
+## Phase 1 — Data Layer & Market Realism ✅
 
-Clean, point-in-time data with a local cache, so research never hammers a provider.
-
+Clean, point-in-time data with official NYSE calendar awareness and raw + corporate-action support.
 Design: [docs/data.md](docs/data.md).
 
-- ✅ Provider interface (`BarProvider`, `RateProvider`) with quality grades; adapters: `yfinance`,
-  keyless `FRED` CSV (`DTB3` with `^IRX` fallback), local CSV, and deterministic `synthetic`
-- ✅ Parquet snapshot store (`snapshots/<id>/manifest.json` + SHA-256 verification)
-- ✅ Quality gate that fails closed (missing symbols, duplicates, OHLC consistency, extreme jumps)
-- ✅ Strict as-of `MarketView` raising `LookAheadError` on future queries
-- ✅ User-curated North American ≥ \$10B sector-leader universe (`UNIV-1..2`)
-- ⬜ Explicit raw + corporate-action split/dividend table for unadjusted survivorship-free vendors
-- ⬜ Full NYSE holiday/half-day calendar integration (`exchange_calendars`)
+- ✅ Provider interfaces (`BarProvider`, `CorporateActionProvider`, `RateProvider`) with quality grades
+- ✅ Adapters: `yfinance` (raw unadjusted OHLCV + splits/dividends), keyless `FRED` CSV (`DTB3` with
+  `^IRX` fallback), local CSV, and deterministic NYSE-session `synthetic`
+- ✅ Parquet snapshot store (`bars.parquet`, `corporate_actions.parquet`, `rates.parquet`,
+  `manifest.json` with SHA-256 verification)
+- ✅ NYSE trading calendar (`exchange_calendars` `XNYS`): holiday/weekend awareness, missing-session
+  quality checks, and next-NYSE-session `OrderIntent.valid_until` expiry
+- ✅ Point-in-time backward split & dividend adjustment inside `MarketView` (only actions with
+  `ex_date <= as_of` are applied; simulated fills and per-share fees run on raw traded prices)
+- ✅ User-curated North American ≥ \$10B industry-leader universe grouped by macro sector
 
-**Exit criteria:** a 10-year daily history for a test universe loads from cache in seconds;
-a known split (e.g. AAPL 2020 4:1) is adjusted correctly in a golden test.
+**Exit criteria:** 2-year history for the curated universe ingests and loads in seconds; known stock
+splits adjust historical indicators without look-ahead while simulated shares/stops split cleanly on
+`ex_date`; Friday decisions expire after Monday's NYSE session. *(Met.)*
 
 ---
 
-## Phase 2 — Features & risk primitives ✅
+## Phase 2 — Features & Risk Primitives ✅
 
 Small, pure, heavily tested functions. Most of the safety of the system lives here.
 
-- ✅ Indicators: ATR(n), SMA, momentum return, SPY 200-day regime filter
+- ✅ Indicators: ATR(n), SMA, Wilder RSI(n), realised volatility, momentum, SPY 200-day regime filter
 - ✅ Position sizing: `size = risk_budget × equity / stop_distance`, rounded down to whole shares
 - ✅ Stop & concentration checks: ATR stop, breakeven stop, trailing stop, per-name & sector caps
 
@@ -78,12 +75,12 @@ risks more than the configured cap at its stop and never breaches the per-name w
 
 ---
 
-## Phase 3 — Portfolio & risk engine ✅
+## Phase 3 — Portfolio & Risk Engine ✅
 
 Turn signals plus current holdings into a target portfolio that obeys every rule.
 
 - ✅ Portfolio constructor: rank candidates, apply equal-risk sizing, enforce 8–10 holdings,
-  sector caps, and the 70% exposure ceiling (≥ 30% cash floor)
+  25% macro-sector caps, and the 70% exposure ceiling (≥ 30% cash floor)
 - ✅ Cash floor and rebalance band (trim above 75%; refill below 65% only on new signals)
 - ✅ Per-position lifecycle state machine: `entered → scaled_out (stop at breakeven) → exited`
 - ✅ First-class exit reasons (`initial_stop`, `breakeven_stop`, `trail_stop`, `time_stop`,
@@ -102,70 +99,75 @@ An event-driven daily simulator that reuses the **same** portfolio and risk engi
 Design: [docs/backtesting.md](docs/backtesting.md).
 
 - ✅ Post-close decision via `engine.decide()`; next-session open fills (sells before buys)
+- ✅ Ex-date split adjustments on held shares/stops and cash dividend accrual on unadjusted prices
 - ✅ Gap handling: stops gapped through fill at the open, not the stop price
 - ✅ IBKR per-share commission + minimum, slippage bps, and 30% cash-floor guard on gap-ups
 - ✅ Cash sleeve accrues T-bill yield daily
-- ✅ Reports (`report.md`, `equity.parquet`, `trades.parquet`, `decisions.jsonl`, `manifest.json`):
-  CAGR, max drawdown, Sharpe, SPY alpha/beta, exposure, win rate by regime, payoff ratio, exits by reason
+- ✅ Reports & side-by-side comparison (`toldyou backtest`, `toldyou compare`): CAGR, max drawdown,
+  Sharpe, SPY alpha/beta, exposure, win rate by regime, payoff ratio, exits by reason
 
 **Exit criteria:** deterministic replay verified; look-ahead queries rejected by `MarketView`;
-gap-through-stop fills verified at the open. *(Met.)*
+gap-through-stop fills verified at the open; split handling verified. *(Met.)*
 
 ---
 
-## Phase 5 — Strategies & validation ⬜
+## Phase 5 — Multi-Strategy R&D & Statistical Validation 🟨
 
-Now, and only now, work on signals — and on proving whether the 70% win rate is real.
+Make adding strategies effortless, compare candidate methodologies head-to-head, and try to break
+every winning strategy before trusting it.
 
-- `Strategy` interface: candidates + entry rationale + thesis-invalidation condition
-- Reference strategies (deliberately simple, for testing the framework): trend/momentum,
-  quality + momentum, mean reversion in uptrends
-- Walk-forward and out-of-sample evaluation; parameter-sensitivity heatmaps
-- Alpha/beta attribution against SPY and sector ETFs
-- Win rate and payoff ratio split by regime (bull / sideways / bear)
-- Monte Carlo trade resampling to estimate drawdown distributions and risk of ruin
-- Stress windows: 2008, 2018 Q4, 2020 Feb–Mar, 2022
+- ✅ Polymorphic `[signal]` discriminated union in `Profile` (each strategy brings its own strict
+  typed config schema)
+- ✅ Reference strategies implemented and comparable via `toldyou compare`:
+  - `trend-momentum` (moving-average alignment + medium-term momentum)
+  - `pullback-uptrend` (controlled RSI dip & bounce inside structural uptrends)
+  - `relative-strength` (volatility-adjusted excess return over `SPY` in uptrends)
+- ⬜ Parent round-trip trade accounting (net R-multiples across `TP-1` + `TP-2`), Sortino, Calmar,
+  and annualised turnover
+- ⬜ `toldyou validate`: strict in-sample / out-of-sample split + rolling walk-forward harness
+- ⬜ Parameter-sensitivity heatmaps (±20% perturbation across stops, targets, and indicator windows)
+- ⬜ Seeded Monte Carlo trade resampling (5th/50th/95th percentile max drawdown & risk of breaching 8%)
+- ⬜ Multi-year stress windows (2020 crash, 2022 bear market, 2023–2026) and survivorship-free
+  provider adapter before final validation sign-off
 
-**Exit criteria:** a written validation report for `core70` stating, with evidence, whether
-it meets ≥ 15% CAGR with ≤ 8% max drawdown out-of-sample — and if not, which assumption failed.
-
----
-
-## Phase 6 — Live brain (paper trading) ⬜
-
-Run the brain on a schedule and hand intents to a separate executor.
-
-- `toldyou run --profile core70` produces a target portfolio and intents for the session
-- Versioned intent contract (JSON Schema published from pydantic models)
-- Transport adapters: file drop and Redis Streams first; others later
-- Consumes executor snapshots (positions, open orders, fills, cash) as the source of truth
-- Reconciliation: refuse to emit intents if the snapshot disagrees with expected state
-- Structured logs and a per-run audit record explaining every decision
-- Minimum 3 months of paper trading with daily comparison to the backtest
-
-**Exit criteria:** paper results stay within the backtest's expected tracking band; zero
-duplicated or stale intents executed; every trade traceable to a run and a reason.
+**Exit criteria:** a written validation report in `docs/experiments/` stating, with out-of-sample
+evidence, whether a candidate profile meets ≥ 15% CAGR with ≤ 8% max drawdown — and if not, which
+assumption failed.
 
 ---
 
-## Phase 7 — Open-source release ⬜
+## Phase 6 — HTTP Decision API for External Executor ⬜
 
-- Documentation site or `docs/` guide: concepts, writing a strategy, writing a provider
-- Example notebooks and a quick-start using bundled sample data
-- Semantic versioning; first tagged release `v0.1.0`
-- Issue/PR templates, code of conduct
+Expose ToldYou-Brain as a clean, fail-closed HTTP/JSON service consumed by a separate IBKR executor
+repository (see [ADR-0008](docs/adr/0008-brain-executor-http-api.md)).
+
+- ⬜ `toldyou schema export`: publish versioned JSON Schemas / OpenAPI specs from `contracts/`
+  (`OrderIntent`, `AccountSnapshot`, `DecisionResponse`) for cross-language executor clients
+- ⬜ `toldyou serve` (FastAPI + Uvicorn):
+  - `GET /v1/health` — active profile version/fingerprint, latest snapshot ID, and NYSE freshness check
+  - `POST /v1/ingest` — trigger EOD data refresh, quality gate, and snapshot creation
+  - `POST /v1/decisions` — accept executor `AccountSnapshot`, enforce staleness & reconciliation
+    guards, run `engine.decide()`, persist immutable audit record, and return `OrderIntent[]`
+  - `GET /v1/decisions/{run_id}` — idempotent lookup so executor retries never duplicate intents
+- ⬜ Bearer-token authentication (`TOLDYOU_BRAIN_API_KEY`) and max single-session turnover sanity guard
+- ⬜ Paper-trading reconciliation harness comparing daily live API decisions against backtest replay
+
+**Exit criteria:** contract & API integration tests cover auth, stale-data rejection, open-order
+reconciliation failure, and idempotent replay; paper runs match backtest expectations.
 
 ---
 
-## Non-goals (for now)
+## Phase 7 — Open-Source Release ⬜
 
-- **Broker connectivity.** Lives in a separate executor repo (e.g. ToldYou-Executor).
+- ⬜ Guide: writing a new strategy config + implementation in 15 minutes
+- ⬜ Bundled offline mini-snapshot + quickstart notebook
+- ⬜ Issue templates, code of conduct, and first tagged release `v0.1.0`
+
+---
+
+## Non-goals (for this repository)
+
+- **Broker socket / IBKR Gateway connectivity.** Lives in a separate executor repo consuming the
+  Phase 6 HTTP Decision API.
 - High-frequency or intraday tick strategies.
-- Shorting, leverage, options, and futures. The `core70` mandate is long-only, unlevered.
-- A web UI. The CLI and reports come first.
-
-## Future ideas
-
-- Options overlays on the cash sleeve (covered calls, protective puts)
-- Multi-profile allocation (run several profiles with a shared risk budget)
-- Fundamental data providers for thesis-invalidation rules (earnings, revenue growth)
+- Shorting, leverage, options, and futures under the `core70` mandate.

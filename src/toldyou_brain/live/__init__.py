@@ -39,7 +39,6 @@ def load_or_init_account(
     raw = account_path.read_text(encoding="utf-8")
     snapshot = AccountSnapshot.model_validate_json(raw)
 
-    # Fail-closed reconciliation checks before emitting any order intents:
     if snapshot.open_order_symbols:
         raise ReconciliationError(
             "cannot emit new intents while executor reports open orders: "
@@ -60,7 +59,7 @@ def run_live_session(
     account_path: Path | None = None,
 ) -> LiveRunOutput:
     """Run one fail-closed post-close decision pass on ``snapshot`` and persist intents + audit."""
-    history = MarketHistory(snapshot.bars, snapshot.rates)
+    history = MarketHistory(snapshot.bars, snapshot.rates, snapshot.corporate_actions)
     if not history.sessions:
         raise ReconciliationError("snapshot contains no trading sessions")
 

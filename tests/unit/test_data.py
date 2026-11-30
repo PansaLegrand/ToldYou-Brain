@@ -6,6 +6,7 @@ import pytest
 
 from toldyou_brain.core import (
     Bar,
+    CorporateAction,
     DataQualityError,
     LookAheadError,
     QualityGrade,
@@ -19,7 +20,11 @@ from toldyou_brain.data import (
     MarketHistory,
     SyntheticBarProvider,
     SyntheticRateProvider,
+    decision_timestamps_utc,
+    is_nyse_session,
     load_snapshot,
+    next_nyse_session,
+    nyse_sessions,
     parse_fred_csv,
     resolve_data_dir,
     validate_dataset,
@@ -28,6 +33,71 @@ from toldyou_brain.data import (
 
 AAPL = parse_symbol("AAPL")
 SPY = parse_symbol("SPY")
+
+
+def test_nyse_calendar_holidays_and_friday_expiry() -> None:
+    # 2026-11-26 is US Thanksgiving (closed); Friday 11-27 is open; next session is Monday 11-30.
+    assert is_nyse_session(date(2026, 11, 26)) is False
+    assert is_nyse_session(date(2026, 11, 27)) is True
+    assert next_nyse_session(date(2026, 11, 25)) == date(2026, 11, 27)
+    assert next_nyse_session(date(2026, 11, 27)) == date(2026, 11, 30)
+    assert nyse_sessions(date(2026, 11, 30), date(2026, 11, 20)) == ()
+
+    created, valid_until = decision_timestamps_utc(date(2026, 11, 27))
+    assert created.date() == date(2026, 11, 27)
+    assert valid_until.date() == date(2026, 11, 30)
+
+
+def test_aapl_2020_4_for_1_split_point_in_time_golden() -> None:
+    """Golden test: AAPL 2020-08-31 4-for-1 split has zero look-ahead before ex_date."""
+    b_pre = Bar(
+        symbol=AAPL,
+        session=date(2020, 8, 28),
+        open=Decimal("504.05"),
+        high=Decimal("505.77"),
+        low=Decimal("498.31"),
+        close=Decimal("499.23"),
+        volume=46_907_400,
+    )
+    b_post = Bar(
+        symbol=AAPL,
+        session=date(2020, 8, 31),
+        open=Decimal("127.58"),
+        high=Decimal("131.00"),
+        low=Decimal("126.00"),
+        close=Decimal("129.04"),
+        volume=225_702_700,
+    )
+    split = CorporateAction(
+        symbol=AAPL,
+        ex_date=date(2020, 8, 31),
+        split_ratio=Decimal(4),
+        cash_dividend=Decimal(0),
+    )
+    rates = [
+        RatePoint(session=date(2020, 8, 28), annual_rate=Decimal("0.001")),
+        RatePoint(session=date(2020, 8, 31), annual_rate=Decimal("0.001")),
+    ]
+    # Quality gate must allow the -74% raw close drop because split_ratio=4 explains it!
+    summary = validate_dataset(
+        [b_pre, b_post], rates, [AAPL], min_sessions=2, corporate_actions=[split]
+    )
+    assert summary.corporate_actions == 1
+
+    history = MarketHistory([b_pre, b_post], rates, corporate_actions=[split])
+
+    # As of Friday 2020-08-28 (before split): AAPL close must still be unadjusted 499.23!
+    pre_view = history.view(as_of=date(2020, 8, 28))
+    assert pre_view.latest_bar(AAPL, adjusted=True) == b_pre
+
+    # As of Monday 2020-08-31 (on ex_date): Friday's adjusted close becomes 499.23 / 4 = 124.8075,
+    # while Monday's adjusted close equals Monday's raw traded close 129.04.
+    post_view = history.view(as_of=date(2020, 8, 31))
+    adj_bars = post_view.bars(AAPL, adjusted=True)
+    assert adj_bars[0].close == Decimal("124.807500")
+    assert adj_bars[1].close == Decimal("129.04")
+    # Raw bar on Friday remains 499.23 when adjusted=False.
+    assert post_view.bars(AAPL, adjusted=False)[0].close == Decimal("499.23")
 
 
 def test_min_quality() -> None:
@@ -64,13 +134,18 @@ def test_csv_providers_and_snapshot_tamper_detection(tmp_path: Path) -> None:
             f"2026-01-02,{px},{px},{px},{px},1000000\n"
             f"2026-01-05,{px},{px},{px},{px},1000000\n"
         )
+    (csv_dir / "corporate_actions.csv").write_text(
+        "symbol,ex_date,split_ratio,cash_dividend\nAAPL,2026-01-05,1,0.25\n"
+    )
     (csv_dir / "rates.csv").write_text(
         "session,annual_rate\n2026-01-02,0.0400\n2026-01-05,0.0410\n"
     )
 
-    bars = CsvDirBarProvider(csv_dir).fetch_bars([AAPL, SPY], date(2026, 1, 1), date(2026, 1, 10))
+    bars, actions = CsvDirBarProvider(csv_dir).fetch_bars_and_actions(
+        [AAPL, SPY], date(2026, 1, 1), date(2026, 1, 10)
+    )
     rates = CsvRateProvider(csv_dir).fetch_rates("FRED:DTB3", date(2026, 1, 1), date(2026, 1, 10))
-    summary = validate_dataset(bars, rates, [AAPL, SPY], min_sessions=2)
+    summary = validate_dataset(bars, rates, [AAPL, SPY], min_sessions=2, corporate_actions=actions)
 
     store_dir = tmp_path / "store"
     manifest = write_snapshot(
@@ -80,19 +155,19 @@ def test_csv_providers_and_snapshot_tamper_detection(tmp_path: Path) -> None:
         summary,
         providers=["local-csv"],
         grades=[QualityGrade.RESEARCH],
+        corporate_actions=actions,
     )
     loaded = load_snapshot(store_dir)
     assert loaded.manifest.snapshot_id == manifest.snapshot_id
-    assert len(loaded.bars) == 4
+    assert len(loaded.corporate_actions) == 1
 
-    # Corrupting bars.parquet must trigger DataQualityError on load.
     bars_file = store_dir / "snapshots" / manifest.snapshot_id / "bars.parquet"
     bars_file.write_bytes(b"corrupted")
     with pytest.raises(DataQualityError, match="SHA-256 mismatch"):
         load_snapshot(store_dir, manifest.snapshot_id)
 
     with pytest.raises(DataQualityError, match="missing CSV"):
-        CsvDirBarProvider(csv_dir).fetch_bars(
+        CsvDirBarProvider(csv_dir).fetch_bars_and_actions(
             [parse_symbol("MSFT")], date(2026, 1, 1), date(2026, 1, 10)
         )
 
@@ -122,6 +197,32 @@ def test_quality_gate_rejects_bad_datasets() -> None:
     with pytest.raises(DataQualityError, match="duplicate rate"):
         validate_dataset([b1], [r1, r1], [AAPL], min_sessions=1)
 
+    # Sunday bar rejected by NYSE calendar check.
+    sunday_bar = Bar(
+        symbol=AAPL,
+        session=date(2026, 1, 4),
+        open=Decimal(100),
+        high=Decimal(101),
+        low=Decimal(99),
+        close=Decimal(100),
+        volume=100,
+    )
+    with pytest.raises(DataQualityError, match="non-NYSE"):
+        validate_dataset([b1, sunday_bar], [r1], [AAPL], min_sessions=2)
+
+    # Missing NYSE session (skipping Monday 2026-01-05 straight to Tuesday 2026-01-06).
+    b_tue = Bar(
+        symbol=AAPL,
+        session=date(2026, 1, 6),
+        open=Decimal(100),
+        high=Decimal(101),
+        low=Decimal(99),
+        close=Decimal(100),
+        volume=100,
+    )
+    with pytest.raises(DataQualityError, match="missing 1 NYSE"):
+        validate_dataset([b1, b_tue], [r1], [AAPL], min_sessions=2)
+
     jump = Bar(
         symbol=AAPL,
         session=date(2026, 1, 5),
@@ -136,8 +237,10 @@ def test_quality_gate_rejects_bad_datasets() -> None:
 
 
 def test_market_view_blocks_lookahead() -> None:
-    bars = SyntheticBarProvider().fetch_bars([AAPL, SPY], date(2026, 1, 1), date(2026, 1, 20))
-    rates = SyntheticRateProvider().fetch_rates("DTB3", date(2026, 1, 1), date(2026, 1, 20))
+    bars, _ = SyntheticBarProvider().fetch_bars_and_actions(
+        [AAPL, SPY], date(2026, 1, 1), date(2026, 1, 25)
+    )
+    rates = SyntheticRateProvider().fetch_rates("DTB3", date(2026, 1, 1), date(2026, 1, 25))
     history = MarketHistory(bars, rates)
     mid = history.sessions[5]
     future = history.sessions[6]

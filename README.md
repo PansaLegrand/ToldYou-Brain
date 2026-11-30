@@ -194,15 +194,14 @@ window:
 ```bash
 uv sync
 
-# 1. Ingest bars + cash yields into a content-hashed Parquet snapshot
-#    Use --provider yfinance for live market data (free, 0 API keys),
-#    or --provider synthetic for an instant offline smoke run:
-uv run toldyou data ingest --profile profiles/core70.toml --provider yfinance
+# 1. Ingest unadjusted bars + corporate actions + cash yields into a Parquet snapshot:
+uv run toldyou data ingest --profile profiles/*.toml --provider yfinance
 
-# 2. Run the 1-year event-driven backtest and generate report.md + Parquet artefacts:
+# 2. Run a single profile or compare candidate strategies side-by-side on the same snapshot:
 uv run toldyou backtest --profile profiles/core70.toml
+uv run toldyou compare profiles/core70.toml profiles/core70-pullback.toml profiles/core70-rs.toml
 
-# 3. Emit next-session OrderIntent JSON (ready for a separate executor):
+# 3. Emit next-NYSE-session OrderIntent JSON (ready for a separate executor):
 uv run toldyou decide --profile profiles/core70.toml
 
 # 4. Run quality gates (lint, types, unit/property/architecture/docs tests):

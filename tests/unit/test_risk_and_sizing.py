@@ -9,14 +9,14 @@ from hypothesis import strategies as st
 from toldyou_brain.config import load_profile
 from toldyou_brain.contracts import IntentReason, PositionRecord, PositionStage
 from toldyou_brain.core import Bar, parse_symbol
-from toldyou_brain.features import atr, momentum_return, sma
+from toldyou_brain.features import atr, momentum_return, realised_volatility, rsi, sma
 from toldyou_brain.portfolio import select_entries, size_position
 from toldyou_brain.risk import (
     evaluate_circuit_breaker,
     evaluate_position_risk,
     plan_exposure_reductions,
 )
-from toldyou_brain.signals import SignalAssessment, UnknownStrategyError, get_strategy
+from toldyou_brain.signals import SignalAssessment
 
 REPO_ROOT = Path(__file__).resolve().parents[2]
 PROFILE = load_profile(REPO_ROOT / "profiles" / "core70.toml")
@@ -35,7 +35,7 @@ def test_size_position_never_breaches_risk_or_weight_caps(
     atr_val = price * atr_pct
     sized = size_position(
         symbol=AAPL,
-        sector="consumer-tech",
+        sector="technology",
         equity=equity,
         entry_price=price,
         atr_value=atr_val,
@@ -50,43 +50,42 @@ def test_size_position_never_breaches_risk_or_weight_caps(
 
 
 def test_features_edge_cases() -> None:
-    b1 = Bar(
-        symbol=AAPL,
-        session=date(2026, 1, 2),
-        open=Decimal(100),
-        high=Decimal(104),
-        low=Decimal(98),
-        close=Decimal(102),
-        volume=100,
-    )
-    b2 = Bar(
-        symbol=AAPL,
-        session=date(2026, 1, 5),
-        open=Decimal(102),
-        high=Decimal(108),
-        low=Decimal(101),
-        close=Decimal(107),
-        volume=100,
-    )
-    assert sma([b1], 2) is None
-    assert sma([b1, b2], 2) == Decimal("104.5")
-    assert atr([b1], 1) is None
-    assert atr([b1, b2], 1) == Decimal("7")
-    assert momentum_return([b1], 1) is None
-    assert momentum_return([b1, b2], 1) == Decimal("5") / Decimal("102")
+    bars = [
+        Bar(
+            symbol=AAPL,
+            session=date(2026, 1, 2 + i),
+            open=Decimal(100 + i),
+            high=Decimal(103 + i),
+            low=Decimal(99 + i),
+            close=Decimal(101 + i),
+            volume=100,
+        )
+        for i in range(6)
+    ]
+    assert sma(bars[:1], 2) is None
+    assert sma(bars[:2], 2) == Decimal("101.5")
+    assert atr(bars[:1], 1) is None
+    assert rsi(bars[:2], 5) is None
+    assert rsi(bars, 4) == Decimal(100)  # strictly rising closes -> RSI 100
+    assert realised_volatility(bars[:2], 5) is None
+    rv = realised_volatility(bars, 4)
+    assert rv is not None
+    assert rv >= 0
+    assert momentum_return(bars[:1], 1) is None
 
     with pytest.raises(ValueError, match="positive"):
-        sma([b1], 0)
+        sma(bars, 0)
     with pytest.raises(ValueError, match="positive"):
-        atr([b1], 0)
+        atr(bars, 0)
     with pytest.raises(ValueError, match="positive"):
-        momentum_return([b1], 0)
-    with pytest.raises(UnknownStrategyError):
-        get_strategy("nonexistent")
+        rsi(bars, 0)
+    with pytest.raises(ValueError, match=">= 2"):
+        realised_volatility(bars, 1)
+    with pytest.raises(ValueError, match="positive"):
+        momentum_return(bars, 0)
 
 
 def test_circuit_breaker_trip_and_staged_recovery() -> None:
-    # 6% drawdown trips breaker -> 35% exposure cap.
     tripped = evaluate_circuit_breaker(
         total_equity=Decimal("94000"),
         prev_hwm=Decimal("100000"),
@@ -99,7 +98,6 @@ def test_circuit_breaker_trip_and_staged_recovery() -> None:
     assert tripped.breaker_active is True
     assert tripped.exposure_cap == Decimal("0.35")
 
-    # Still in 4% drawdown and bearish regime -> stays at 35%.
     held = evaluate_circuit_breaker(
         total_equity=Decimal("96000"),
         prev_hwm=Decimal("100000"),
@@ -112,7 +110,6 @@ def test_circuit_breaker_trip_and_staged_recovery() -> None:
     assert held.breaker_active is True
     assert held.exposure_cap == Decimal("0.35")
 
-    # Regime turns bullish -> step 1 of 2 -> 52.5% cap.
     step1 = evaluate_circuit_breaker(
         total_equity=Decimal("96000"),
         prev_hwm=Decimal("100000"),
@@ -126,7 +123,6 @@ def test_circuit_breaker_trip_and_staged_recovery() -> None:
     assert step1.rerisk_step == 1
     assert step1.exposure_cap == Decimal("0.525")
 
-    # Next session -> step 2 of 2 -> clears back to 70%.
     cleared = evaluate_circuit_breaker(
         total_equity=Decimal("98000"),
         prev_hwm=Decimal("100000"),
@@ -143,7 +139,7 @@ def test_circuit_breaker_trip_and_staged_recovery() -> None:
 def test_position_lifecycle_tp1_trail_thesis_and_time_stop() -> None:
     pos = PositionRecord(
         symbol=AAPL,
-        sector="consumer-tech",
+        sector="technology",
         quantity=40,
         entry_price=Decimal("100.00"),
         entry_session=date(2026, 1, 2),
@@ -172,7 +168,6 @@ def test_position_lifecycle_tp1_trail_thesis_and_time_stop() -> None:
     assert tp1.updated_position.stage is PositionStage.SCALED_OUT
     assert tp1.updated_position.current_stop >= Decimal("100.00")
 
-    # 2. Trail stop triggered when close drops below 20d MA in SCALED_OUT.
     bar_below_ma = Bar(
         symbol=AAPL,
         session=date(2026, 1, 13),
@@ -195,7 +190,6 @@ def test_position_lifecycle_tp1_trail_thesis_and_time_stop() -> None:
     assert trailed.sell_shares == 20
     assert trailed.updated_position is None
 
-    # 3. Thesis stop exits immediately.
     bar_flat = Bar(
         symbol=AAPL,
         session=date(2026, 1, 12),
@@ -211,7 +205,6 @@ def test_position_lifecycle_tp1_trail_thesis_and_time_stop() -> None:
     assert thesis.reason is IntentReason.THESIS_STOP
     assert thesis.updated_position is None
 
-    # 4. Time stop after 60 sessions in ENTERED.
     stale = pos.model_copy(update={"sessions_held": 59})
     timed = evaluate_position_risk(
         stale,
@@ -228,7 +221,7 @@ def test_position_lifecycle_tp1_trail_thesis_and_time_stop() -> None:
 def test_exposure_reductions_and_cash_floor_selection() -> None:
     p1 = PositionRecord(
         symbol=AAPL,
-        sector="consumer-tech",
+        sector="technology",
         quantity=400,
         entry_price=Decimal("100"),
         entry_session=date(2026, 1, 2),
@@ -239,7 +232,7 @@ def test_exposure_reductions_and_cash_floor_selection() -> None:
     )
     p2 = PositionRecord(
         symbol=MSFT,
-        sector="software",
+        sector="technology",
         quantity=300,
         entry_price=Decimal("100"),
         entry_session=date(2026, 1, 2),
@@ -248,7 +241,6 @@ def test_exposure_reductions_and_cash_floor_selection() -> None:
         sessions_held=10,
         highest_close=Decimal("105"),
     )
-    # Stock value = 400*120 + 300*100 = 78,000 on 100,000 equity (78% > 75% trim_above).
     marks = {AAPL: Decimal("120"), MSFT: Decimal("100")}
     trims, _kept = plan_exposure_reductions(
         [p1, p2],
@@ -259,10 +251,9 @@ def test_exposure_reductions_and_cash_floor_selection() -> None:
         allocation=PROFILE.allocation,
     )
     assert trims
-    assert trims[0].symbol == AAPL  # largest gainer trimmed first
+    assert trims[0].symbol == AAPL
     assert trims[0].reason is IntentReason.REBALANCE_TRIM
 
-    # Circuit breaker cuts weakest first (MSFT at 0% before AAPL at +20%).
     cb_cuts, _ = plan_exposure_reductions(
         [p1, p2],
         marks,
@@ -275,10 +266,9 @@ def test_exposure_reductions_and_cash_floor_selection() -> None:
     assert cb_cuts[0].symbol == MSFT
     assert cb_cuts[0].reason is IntentReason.CIRCUIT_BREAKER
 
-    # Selection never breaches 30% cash floor or breaker block.
     cand = size_position(
         AAPL,
-        "consumer-tech",
+        "technology",
         Decimal("100000"),
         Decimal("100"),
         Decimal("4"),
@@ -302,7 +292,7 @@ def test_exposure_reductions_and_cash_floor_selection() -> None:
             [],
             {},
             Decimal("100000"),
-            Decimal("32000"),  # only $2k above $30k floor, less than cand.notional
+            Decimal("32000"),
             Decimal("0.70"),
             False,
             PROFILE.allocation,

@@ -7,7 +7,8 @@ from decimal import Decimal
 
 from pydantic import BaseModel, ConfigDict
 
-from toldyou_brain.core import Bar, DataQualityError, RatePoint, Symbol
+from toldyou_brain.core import Bar, CorporateAction, DataQualityError, RatePoint, Symbol
+from toldyou_brain.data.calendar import is_nyse_session, nyse_sessions
 
 
 class QualitySummary(BaseModel):
@@ -15,6 +16,7 @@ class QualitySummary(BaseModel):
 
     symbol_count: int
     total_bars: int
+    corporate_actions: int
     rate_points: int
     first_session: date
     last_session: date
@@ -26,13 +28,22 @@ def validate_dataset(
     rates: Sequence[RatePoint],
     required_symbols: Sequence[Symbol],
     min_sessions: int,
+    corporate_actions: Sequence[CorporateAction] = (),
     max_single_day_move: Decimal = Decimal("0.65"),
+    check_nyse_calendar: bool = True,
 ) -> QualitySummary:
-    """Validate bars and rates; raise ``DataQualityError`` on any integrity failure."""
+    """Validate bars, corporate actions, and rates; fail closed with ``DataQualityError``."""
     if not bars:
         raise DataQualityError("bar dataset is empty")
     if not rates:
         raise DataQualityError("cash rate dataset is empty")
+
+    action_map: dict[tuple[Symbol, date], CorporateAction] = {}
+    for act in corporate_actions:
+        key = (act.symbol, act.ex_date)
+        if key in action_map:
+            raise DataQualityError(f"duplicate corporate action for {act.symbol} on {act.ex_date}")
+        action_map[key] = act
 
     by_symbol: dict[Symbol, list[Bar]] = defaultdict(list)
     for bar in bars:
@@ -52,17 +63,38 @@ def validate_dataset(
             raise DataQualityError(
                 f"{symbol} has {len(series)} sessions, fewer than required {min_sessions}"
             )
+
         prev_bar: Bar | None = None
+        observed_dates: set[date] = set()
         for bar in series:
+            if check_nyse_calendar and not is_nyse_session(bar.session):
+                raise DataQualityError(f"{symbol} has bar on non-NYSE session {bar.session}")
             if prev_bar is not None:
                 if bar.session == prev_bar.session:
                     raise DataQualityError(f"duplicate bar for {symbol} on {bar.session}")
-                move = abs(bar.close - prev_bar.close) / prev_bar.close
+                # Account for splits/dividends on ex_date before flagging extreme jumps.
+                bar_act = action_map.get((symbol, bar.session))
+                ref_prev_close = prev_bar.close
+                if bar_act is not None:
+                    ref_prev_close = max(
+                        Decimal("0.0001"),
+                        (prev_bar.close / bar_act.split_ratio) - bar_act.cash_dividend,
+                    )
+                move = abs(bar.close - ref_prev_close) / ref_prev_close
                 if move > max_single_day_move:
                     raise DataQualityError(
                         f"unexplained {move:.1%} single-day move for {symbol} on {bar.session}"
                     )
+            observed_dates.add(bar.session)
             prev_bar = bar
+
+        if check_nyse_calendar:
+            expected = set(nyse_sessions(series[0].session, series[-1].session))
+            missing_days = sorted(expected - observed_dates)
+            if missing_days:
+                raise DataQualityError(
+                    f"{symbol} missing {len(missing_days)} NYSE sessions (first: {missing_days[0]})"
+                )
 
         count = len(series)
         min_count = count if min_count is None else min(min_count, count)
@@ -79,10 +111,13 @@ def validate_dataset(
             raise DataQualityError(f"duplicate rate observation on {point.session}")
         seen_rate_dates.add(point.session)
 
-    assert min_count is not None and first_session is not None and last_session is not None
+    assert min_count is not None
+    assert first_session is not None
+    assert last_session is not None
     return QualitySummary(
         symbol_count=len(by_symbol),
         total_bars=len(bars),
+        corporate_actions=len(corporate_actions),
         rate_points=len(rates),
         first_session=first_session,
         last_session=last_session,

@@ -1,5 +1,5 @@
 # core70: 30% cash floor, 8-10 equal-risk positions, ATR stops, staged take-profit,
-# account-level circuit breaker, focused on North American >$10B sector leaders.
+# account-level circuit breaker, across 24 North American >$10B sub-industry leaders.
 #
 # Every key is explained in docs/strategy/core70/spec.md (rule IDs in brackets).
 # Changing anything here requires a version bump, a spec update, and a changelog entry
@@ -7,82 +7,94 @@
 
 [profile]
 name = "core70"
-version = "0.2.0"
+version = "0.3.0"
 status = "research"
-description = "Long-only North American >$10B sector leaders: 70% max stock exposure, 30% cash floor, equal-risk sizing."
+description = "Long-only North American >$10B industry leaders (trend-momentum): 70% max stock exposure, 30% cash floor."
 
 [universe]                      # [UNIV]
 region = "north-america"        # UNIV-1: US/North America primary listing
 min_market_cap_usd = 10000000000 # UNIV-1: $10B+ market-cap precondition
 
-[universe.leaders]              # UNIV-2: user-curated sector leaders (one per sector/sub-sector)
-AAPL = "consumer-tech"
-AMGN = "biotech"
-AMZN = "consumer-discretionary"
-CAT = "industrials"
-COST = "consumer-staples"
-GOOGL = "communication-services"
-JPM = "finance"
-LLY = "pharmaceuticals"
-MSFT = "software"
-NEE = "utilities"
-NVDA = "semiconductors"
-XOM = "energy"
+[universe.leaders]              # UNIV-2: 24 #1 sub-industry leaders grouped by macro sector
+AAPL = "technology"             # Consumer Hardware
+AMGN = "healthcare"             # Biotechnology
+AMZN = "consumer-discretionary" # E-Commerce
+"BRK.B" = "financials"          # Insurance & Diversified
+CAT = "industrials"             # Heavy Machinery
+COP = "energy"                  # Upstream E&P
+COST = "consumer-staples"       # Club Retail
+GE = "industrials"              # Aerospace Propulsion
+GOOGL = "communication"         # Search & Digital Platforms
+HD = "consumer-discretionary"   # Home Improvement Retail
+JPM = "financials"              # Money-Center Banking
+LIN = "materials"               # Industrial Gases
+LLY = "healthcare"              # Pharmaceuticals
+MCD = "consumer-discretionary"  # Restaurants
+META = "communication"          # Social & Digital Ads
+MSFT = "technology"             # Enterprise Software & Cloud
+NEE = "utilities"               # Electric Utilities
+NFLX = "communication"          # Streaming Media
+NVDA = "technology"             # Semiconductors
+PG = "consumer-staples"         # Household Products
+UNH = "healthcare"              # Managed Care
+UNP = "industrials"             # Freight Rail
+V = "financials"                # Payment Networks
+XOM = "energy"                  # Integrated Energy
 
-[signal]                        # [SIG]
-strategy = "trend-momentum"     # SIG-1
-fast_ma_period = 20             # SIG-1
-slow_ma_period = 50             # SIG-1
-momentum_lookback = 60          # SIG-1
-thesis_break_below_slow_ma_pct = 0.03 # STOP-2
+[signal]                        # [SIG] polymorphic discriminated union
+strategy = "trend-momentum"
+fast_ma_period = 20
+slow_ma_period = 50
+momentum_lookback = 60
+thesis_break_below_slow_ma_pct = 0.03
 
 [allocation]                    # [ALLOC]
-target_stock_exposure = 0.70    # ALLOC-1
-cash_floor = 0.30               # ALLOC-1
-trim_above = 0.75               # ALLOC-2
-refill_below = 0.65             # ALLOC-3
-cash_yield_series = "FRED:DTB3" # ALLOC-4
+target_stock_exposure = 0.70
+cash_floor = 0.30
+trim_above = 0.75
+refill_below = 0.65
+cash_yield_series = "FRED:DTB3"
 
 [holdings]                      # [HOLD]
 min_positions = 8
 max_positions = 10
 
 [sizing]                        # [SIZE]
-risk_per_position = 0.006       # SIZE-1: 0.6% of equity lost at the initial stop
-max_risk_per_position = 0.008   # SIZE-2
-min_position_weight = 0.05      # SIZE-3: skip names whose stop is too wide
-max_position_weight = 0.10      # SIZE-3: cap names whose stop is very tight
+risk_per_position = 0.006
+max_risk_per_position = 0.008
+min_position_weight = 0.05
+max_position_weight = 0.10
 
 [concentration]                 # [CONC]
 max_sector_weight = 0.25
 max_names_per_sector = 3
 
 [stops]                         # [STOP]
-atr_period = 20                 # STOP-1
-atr_multiple = 2.25             # STOP-1
-time_stop_sessions = 60         # STOP-3: about three months
-thesis_stop = true              # STOP-2
+atr_period = 20
+atr_multiple = 2.25
+time_stop_sessions = 60
+thesis_stop = true
 
 [take_profit]                   # [TP]
-stage1_r_multiple = 1.5         # TP-1
-stage1_fraction = 0.5           # TP-1
-breakeven_after_stage1 = true   # TP-1
-trail_atr_multiple = 2.0        # TP-2
-trail_ma_period = 20            # TP-2
+stage1_r_multiple = 1.5
+stage1_fraction = 0.5
+breakeven_after_stage1 = true
+trail_atr_multiple = 2.0
+trail_ma_period = 20
 
 [circuit_breaker]               # [CB]
-drawdown_trigger = 0.05         # CB-1
-reduced_stock_exposure = 0.35   # CB-1
-reset_drawdown = 0.03           # CB-2
-reset_on_regime = true          # CB-2
-rerisk_steps = 2                # CB-2
+drawdown_trigger = 0.05
+reduced_stock_exposure = 0.35
+reset_drawdown = 0.03
+reset_on_regime = true
+rerisk_steps = 2
 
 [regime]                        # [REG]
 benchmark = "SPY"
 ma_period = 200
 
 [backtest]                      # [BT]
-evaluation_sessions = 252       # BT-1: 1 trading year evaluation window
+evaluation_sessions = 252
 initial_cash = 100000
 slippage_bps = 5
 commission_per_share = 0.005

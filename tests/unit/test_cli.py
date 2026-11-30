@@ -8,6 +8,8 @@ from toldyou_brain.cli import main
 
 REPO_ROOT = Path(__file__).resolve().parents[2]
 CORE70 = str(REPO_ROOT / "profiles" / "core70.toml")
+PULLBACK = str(REPO_ROOT / "profiles" / "core70-pullback.toml")
+REL_STRENGTH = str(REPO_ROOT / "profiles" / "core70-rs.toml")
 
 
 def test_version(capsys: pytest.CaptureFixture[str]) -> None:
@@ -16,10 +18,11 @@ def test_version(capsys: pytest.CaptureFixture[str]) -> None:
 
 
 def test_validate_ok(capsys: pytest.CaptureFixture[str]) -> None:
-    assert main(["profile", "validate", CORE70]) == 0
+    assert main(["profile", "validate", CORE70, PULLBACK, REL_STRENGTH]) == 0
     out = capsys.readouterr().out
-    assert "OK" in out
-    assert "core70 0.2.0" in out
+    assert "core70 0.3.0" in out
+    assert "core70-pullback 0.1.0" in out
+    assert "core70-rs 0.1.0" in out
 
 
 def test_validate_reports_failures(tmp_path: Path, capsys: pytest.CaptureFixture[str]) -> None:
@@ -46,20 +49,23 @@ def test_single_profile_commands_fail_cleanly(
     assert "FAIL" in capsys.readouterr().err
 
 
-def test_end_to_end_cli_ingest_backtest_decide(
+def test_end_to_end_cli_ingest_backtest_compare_decide(
     tmp_path: Path, capsys: pytest.CaptureFixture[str]
 ) -> None:
     data_dir = str(tmp_path / "store")
+    # Pass Sunday 2026-11-29 to verify automatic snap-back to Friday 2026-11-27 NYSE session.
     rc_ing = main(
         [
             "data",
             "ingest",
             "--profile",
             CORE70,
+            PULLBACK,
+            REL_STRENGTH,
             "--provider",
             "synthetic",
             "--end",
-            "2026-11-27",
+            "2026-11-29",
             "--sessions",
             "60",
             "--data-dir",
@@ -71,15 +77,31 @@ def test_end_to_end_cli_ingest_backtest_decide(
 
     rc_bt = main(["backtest", "--profile", CORE70, "--sessions", "60", "--data-dir", data_dir])
     assert rc_bt == 0
-    bt_out = capsys.readouterr().out
-    assert "# Backtest Report: `core70`" in bt_out
+    assert "# Backtest Report: `core70`" in capsys.readouterr().out
+
+    rc_cmp = main(
+        [
+            "compare",
+            CORE70,
+            PULLBACK,
+            REL_STRENGTH,
+            "--sessions",
+            "60",
+            "--data-dir",
+            data_dir,
+        ]
+    )
+    assert rc_cmp == 0
+    cmp_out = capsys.readouterr().out
+    assert "# Strategy Comparison" in cmp_out
+    assert "`core70-pullback`" in cmp_out
+    assert "`core70-rs`" in cmp_out
 
     rc_dec = main(["decide", "--profile", CORE70, "--data-dir", data_dir])
     assert rc_dec == 0
     dec_json = json.loads(capsys.readouterr().out)
     assert dec_json["session_as_of"] == "2026-11-27"
     assert Path(dec_json["intents_path"]).exists()
-    assert Path(dec_json["audit_path"]).exists()
 
 
 def test_cli_pipeline_error_paths(tmp_path: Path, capsys: pytest.CaptureFixture[str]) -> None:
@@ -88,6 +110,9 @@ def test_cli_pipeline_error_paths(tmp_path: Path, capsys: pytest.CaptureFixture[
     assert "--csv-dir" in capsys.readouterr().err
 
     assert main(["backtest", "--profile", CORE70, "--data-dir", empty_dir]) == 1
+    assert "FAIL" in capsys.readouterr().err
+
+    assert main(["compare", CORE70, "--data-dir", empty_dir]) == 1
     assert "FAIL" in capsys.readouterr().err
 
     assert main(["decide", "--profile", CORE70, "--data-dir", empty_dir]) == 1

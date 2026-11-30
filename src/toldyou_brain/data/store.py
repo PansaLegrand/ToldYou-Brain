@@ -14,6 +14,7 @@ from pydantic import BaseModel, ConfigDict
 
 from toldyou_brain.core import (
     Bar,
+    CorporateAction,
     DataQualityError,
     QualityGrade,
     RatePoint,
@@ -41,6 +42,7 @@ class SnapshotManifest(BaseModel):
     quality_grade: QualityGrade
     providers: tuple[str, ...]
     bars_sha256: str
+    corporate_actions_sha256: str
     rates_sha256: str
     summary: QualitySummary
 
@@ -50,6 +52,7 @@ class LoadedSnapshot(BaseModel):
 
     manifest: SnapshotManifest
     bars: tuple[Bar, ...]
+    corporate_actions: tuple[CorporateAction, ...]
     rates: tuple[RatePoint, ...]
 
 
@@ -68,9 +71,11 @@ def write_snapshot(
     summary: QualitySummary,
     providers: Sequence[str],
     grades: Sequence[QualityGrade],
+    corporate_actions: Sequence[CorporateAction] = (),
 ) -> SnapshotManifest:
     """Write immutable Parquet files and return the content-addressed ``SnapshotManifest``."""
     sorted_bars = sorted(bars, key=lambda b: (b.symbol, b.session))
+    sorted_actions = sorted(corporate_actions, key=lambda a: (a.symbol, a.ex_date))
     sorted_rates = sorted(rates, key=lambda r: r.session)
 
     snapshots_root = data_dir / "snapshots"
@@ -79,9 +84,10 @@ def write_snapshot(
     with tempfile.TemporaryDirectory(dir=snapshots_root) as tmp_str:
         tmp_dir = Path(tmp_str)
         bars_path = tmp_dir / "bars.parquet"
+        actions_path = tmp_dir / "corporate_actions.parquet"
         rates_path = tmp_dir / "rates.parquet"
 
-        bars_df = pl.DataFrame(
+        pl.DataFrame(
             {
                 "symbol": [str(b.symbol) for b in sorted_bars],
                 "session": [b.session.isoformat() for b in sorted_bars],
@@ -91,17 +97,36 @@ def write_snapshot(
                 "close": [format(b.close, "f") for b in sorted_bars],
                 "volume": [b.volume for b in sorted_bars],
             }
-        )
-        rates_df = pl.DataFrame(
+        ).write_parquet(bars_path)
+
+        if sorted_actions:
+            pl.DataFrame(
+                {
+                    "symbol": [str(a.symbol) for a in sorted_actions],
+                    "ex_date": [a.ex_date.isoformat() for a in sorted_actions],
+                    "split_ratio": [format(a.split_ratio, "f") for a in sorted_actions],
+                    "cash_dividend": [format(a.cash_dividend, "f") for a in sorted_actions],
+                }
+            ).write_parquet(actions_path)
+        else:
+            pl.DataFrame(
+                schema={
+                    "symbol": pl.String,
+                    "ex_date": pl.String,
+                    "split_ratio": pl.String,
+                    "cash_dividend": pl.String,
+                }
+            ).write_parquet(actions_path)
+
+        pl.DataFrame(
             {
                 "session": [r.session.isoformat() for r in sorted_rates],
                 "annual_rate": [format(r.annual_rate, "f") for r in sorted_rates],
             }
-        )
-        bars_df.write_parquet(bars_path)
-        rates_df.write_parquet(rates_path)
+        ).write_parquet(rates_path)
 
         bars_hash = _sha256_file(bars_path)
+        actions_hash = _sha256_file(actions_path)
         rates_hash = _sha256_file(rates_path)
         grade = min_quality(grades)
         provider_tuple = tuple(sorted(set(providers)))
@@ -109,6 +134,7 @@ def write_snapshot(
         seed_payload = json.dumps(
             {
                 "bars_sha256": bars_hash,
+                "corporate_actions_sha256": actions_hash,
                 "rates_sha256": rates_hash,
                 "quality_grade": grade.value,
                 "providers": provider_tuple,
@@ -124,6 +150,7 @@ def write_snapshot(
             quality_grade=grade,
             providers=provider_tuple,
             bars_sha256=bars_hash,
+            corporate_actions_sha256=actions_hash,
             rates_sha256=rates_hash,
             summary=summary,
         )
@@ -155,17 +182,24 @@ def load_snapshot(data_dir: Path, snapshot_id: str | None = None) -> LoadedSnaps
     snap_dir = snapshots_root / snapshot_id
     manifest_path = snap_dir / "manifest.json"
     bars_path = snap_dir / "bars.parquet"
+    actions_path = snap_dir / "corporate_actions.parquet"
     rates_path = snap_dir / "rates.parquet"
-    if not manifest_path.exists() or not bars_path.exists() or not rates_path.exists():
+    if (
+        not manifest_path.exists()
+        or not bars_path.exists()
+        or not actions_path.exists()
+        or not rates_path.exists()
+    ):
         raise DataQualityError(f"incomplete snapshot directory: {snap_dir}")
 
     manifest = SnapshotManifest.model_validate_json(manifest_path.read_text(encoding="utf-8"))
     if _sha256_file(bars_path) != manifest.bars_sha256:
         raise DataQualityError(f"{bars_path}: SHA-256 mismatch against manifest")
+    if _sha256_file(actions_path) != manifest.corporate_actions_sha256:
+        raise DataQualityError(f"{actions_path}: SHA-256 mismatch against manifest")
     if _sha256_file(rates_path) != manifest.rates_sha256:
         raise DataQualityError(f"{rates_path}: SHA-256 mismatch against manifest")
 
-    bars_df = pl.read_parquet(bars_path)
     bars = tuple(
         Bar(
             symbol=parse_symbol(row["symbol"]),
@@ -176,16 +210,23 @@ def load_snapshot(data_dir: Path, snapshot_id: str | None = None) -> LoadedSnaps
             close=to_decimal(row["close"]),
             volume=int(row["volume"]),
         )
-        for row in bars_df.iter_rows(named=True)
+        for row in pl.read_parquet(bars_path).iter_rows(named=True)
     )
-
-    rates_df = pl.read_parquet(rates_path)
+    actions = tuple(
+        CorporateAction(
+            symbol=parse_symbol(row["symbol"]),
+            ex_date=date.fromisoformat(row["ex_date"]),
+            split_ratio=to_decimal(row["split_ratio"]),
+            cash_dividend=to_decimal(row["cash_dividend"]),
+        )
+        for row in pl.read_parquet(actions_path).iter_rows(named=True)
+    )
     rates = tuple(
         RatePoint(
             session=date.fromisoformat(row["session"]),
             annual_rate=to_decimal(row["annual_rate"]),
         )
-        for row in rates_df.iter_rows(named=True)
+        for row in pl.read_parquet(rates_path).iter_rows(named=True)
     )
 
-    return LoadedSnapshot(manifest=manifest, bars=bars, rates=rates)
+    return LoadedSnapshot(manifest=manifest, bars=bars, corporate_actions=actions, rates=rates)

@@ -13,6 +13,8 @@ checked by tests. If the docs and the code disagree, that is a bug.
 | [reproducibility.md](reproducibility.md) | How runs stay reproducible; how the live job runs reliably |
 | [strategy/](strategy/README.md) | How strategy profiles are versioned and changed |
 | [strategy/core70/spec.md](strategy/core70/spec.md) | The current `core70` rules and the reasoning behind each |
+| [strategy/core70-pullback/spec.md](strategy/core70-pullback/spec.md) | Controlled RSI pullback-bounce variant (`core70-pullback`) |
+| [strategy/core70-rs/spec.md](strategy/core70-rs/spec.md) | Volatility-adjusted relative-strength variant (`core70-rs`) |
 | [strategy/core70/changelog.md](strategy/core70/changelog.md) | Every `core70` rule change, with evidence |
 | [experiments/](experiments/README.md) | Research notes: hypotheses, results, decisions |
 | [adr/](adr/) | Architecture Decision Records: why things are the way they are |
