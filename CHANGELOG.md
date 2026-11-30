@@ -16,3 +16,4 @@ uses [Semantic Versioning](https://semver.org/).
 - Strict strategy profile schema, loader, fingerprinting, and the `core70` profile.
 - `toldyou` CLI: `version`, `profile validate`, `profile show`, `profile fingerprint`.
 - Architecture tests for layering and wall-clock usage.
+- Apache-2.0 `LICENSE`.

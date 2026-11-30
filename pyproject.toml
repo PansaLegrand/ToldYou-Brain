@@ -3,11 +3,13 @@ name = "toldyou-brain"
 version = "0.0.1"
 description = "A risk-first, research-to-live quant trading brain for US equities."
 readme = "README.md"
+license = "Apache-2.0"
 requires-python = ">=3.12"
 authors = [{ name = "ToldYou contributors" }]
 keywords = ["quant", "trading", "backtesting", "risk-management", "equities"]
 classifiers = [
     "Development Status :: 2 - Pre-Alpha",
+    "License :: OSI Approved :: Apache Software License",
     "Programming Language :: Python :: 3.12",
     "Topic :: Office/Business :: Financial :: Investment",
     "Typing :: Typed",

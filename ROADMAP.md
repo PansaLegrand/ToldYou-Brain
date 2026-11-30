@@ -19,7 +19,7 @@ Status legend: ⬜ not started · 🟨 in progress · ✅ done
 
 ---
 
-## Phase 0 — Foundation 🟨
+## Phase 0 — Foundation ✅
 
 Make the repo something you can trust to grow.
 
@@ -36,12 +36,12 @@ Make the repo something you can trust to grow.
 - ✅ Profile schema (pydantic, strict), loader, fingerprint, `profiles/core70.toml`, `toldyou` CLI
 - ✅ Architecture tests: layer imports, no wall clock in decision code, docs links resolve
 - ✅ `CONTRIBUTING.md`, `SECURITY.md`, `AGENTS.md`, `CHANGELOG.md`, PR template
-- ⬜ License chosen
-- ⬜ First CI run green on GitHub (needs a remote)
+- ✅ License chosen (`Apache-2.0`)
+- ⬜ First CI run green on GitHub (deferred while repo stays local)
 
 **Exit criteria:** `uv run pytest`, `ruff check`, and `mypy` pass in CI on an empty skeleton;
 loading `core70.toml` with an invalid value (e.g. cash floor 20%) fails with a clear error.
-*(Met locally; pending the first GitHub run.)*
+*(Met locally.)*
 
 ---
 

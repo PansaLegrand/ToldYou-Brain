@@ -205,7 +205,7 @@ backtest report attached. AI coding agents should read [AGENTS.md](AGENTS.md).
 
 ## License
 
-To be decided before the first public release (likely Apache-2.0 or MIT).
+Apache-2.0. See [LICENSE](LICENSE).
 
 ## Disclaimer
 
