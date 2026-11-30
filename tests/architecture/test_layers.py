@@ -25,7 +25,8 @@ LAYERS: dict[str, int] = {
     "backtest": 7,
     "live": 7,
     "analytics": 7,
-    "cli": 8,
+    "validation": 8,
+    "cli": 9,
 }
 
 

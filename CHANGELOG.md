@@ -27,3 +27,6 @@ uses [Semantic Versioning](https://semver.org/).
 - Polymorphic `[signal]` discriminated union and three comparable profiles (`core70` `0.3.0`,
   `core70-pullback` `0.1.0`, `core70-rs` `0.1.0`) across 24 North American ≥ \$10B sub-industry
   leaders, plus ADR-0008 for the Phase 6 HTTP Decision API.
+- Parent round-trip trade accounting (`ParentTrade` net R-multiples, `TP-1` hit rate), Sortino,
+  Calmar, annual portfolio turnover, and `toldyou validate` (70/30 IS/OOS split, sequential
+  walk-forward folds, ±20% parameter-sensitivity sweep, and seeded Monte Carlo resampling).

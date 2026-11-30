@@ -1,6 +1,7 @@
 """Layer 7: event-driven daily backtester wrapping ``engine.decide()``."""
 
 import json
+from dataclasses import dataclass
 from datetime import date
 from decimal import Decimal
 from pathlib import Path
@@ -15,6 +16,7 @@ from toldyou_brain.contracts import (
     EquityPoint,
     IntentReason,
     OrderIntent,
+    ParentTrade,
     PositionRecord,
     PositionStage,
     TradeFill,
@@ -33,6 +35,57 @@ from toldyou_brain.engine import Decision, decide
 
 _BPS_DIVISOR = Decimal(10_000)
 _TRADING_DAYS_PER_YEAR = Decimal(252)
+
+
+@dataclass
+class _ParentAccumulator:
+    """Mutable tracker accumulating partial exits until a parent position closes."""
+
+    trade_id: str
+    symbol: Symbol
+    sector: str
+    entry_session: date
+    initial_quantity: int
+    entry_price: Decimal
+    initial_stop: Decimal
+    gross_invested: Decimal
+    initial_risk_dollars: Decimal
+    regime_bullish_at_entry: bool
+    total_proceeds: Decimal = Decimal(0)
+    scaled_out: bool = False
+
+
+def _finalize_parent(
+    acc: _ParentAccumulator,
+    exit_session: date,
+    final_reason: IntentReason,
+    sessions_held: int,
+    regime_bullish_at_exit: bool,
+) -> ParentTrade:
+    net_pnl = acc.total_proceeds - acc.gross_invested
+    ret_pct = net_pnl / acc.gross_invested if acc.gross_invested > 0 else Decimal(0)
+    r_mult = net_pnl / acc.initial_risk_dollars if acc.initial_risk_dollars > 0 else Decimal(0)
+    return ParentTrade(
+        trade_id=acc.trade_id,
+        symbol=acc.symbol,
+        sector=acc.sector,
+        entry_session=acc.entry_session,
+        exit_session=exit_session,
+        initial_quantity=acc.initial_quantity,
+        entry_price=acc.entry_price,
+        initial_stop=acc.initial_stop,
+        gross_invested=acc.gross_invested.quantize(Decimal("0.01")),
+        initial_risk_dollars=acc.initial_risk_dollars.quantize(Decimal("0.01")),
+        total_proceeds=acc.total_proceeds.quantize(Decimal("0.01")),
+        net_pnl=net_pnl.quantize(Decimal("0.01")),
+        return_pct=ret_pct.quantize(Decimal("0.0001")),
+        r_multiple=r_mult.quantize(Decimal("0.0001")),
+        scaled_out=acc.scaled_out,
+        final_reason=final_reason,
+        sessions_held=sessions_held,
+        regime_bullish_at_entry=acc.regime_bullish_at_entry,
+        regime_bullish_at_exit=regime_bullish_at_exit,
+    )
 
 
 def _commission(shares: int, per_share: Decimal, minimum: Decimal) -> Decimal:
@@ -54,13 +107,11 @@ def _sell_fill_price(raw_price: Decimal, slippage_bps: Decimal) -> Decimal:
 def _apply_ex_date_actions(
     session: date,
     positions: dict[Symbol, PositionRecord],
+    parent_accs: dict[Symbol, _ParentAccumulator],
     surviving_meta: dict[Symbol, PositionRecord],
     history: MarketHistory,
 ) -> tuple[Decimal, dict[Symbol, Decimal]]:
-    """Apply cash dividends and share splits on ``ex_date == session`` before open fills.
-
-    Returns ``(dividend_and_fractional_cash, split_ratios_applied_today)``.
-    """
+    """Apply cash dividends and share splits on ``ex_date == session`` before open fills."""
     added_cash = Decimal(0)
     split_ratios: dict[Symbol, Decimal] = {}
 
@@ -70,7 +121,10 @@ def _apply_ex_date_actions(
             continue
         pos = positions[sym]
         if act.cash_dividend > 0:
-            added_cash += Decimal(pos.quantity) * act.cash_dividend
+            div_amount = Decimal(pos.quantity) * act.cash_dividend
+            added_cash += div_amount
+            if sym in parent_accs:
+                parent_accs[sym].total_proceeds += div_amount
 
         if act.split_ratio != Decimal(1):
             ratio = act.split_ratio
@@ -80,10 +134,14 @@ def _apply_ex_date_actions(
             frac = exact_qty - Decimal(new_qty)
             raw_bar = history.bar_on(sym, session)
             if frac > 0 and raw_bar is not None:
-                added_cash += frac * raw_bar.open
+                lieu = frac * raw_bar.open
+                added_cash += lieu
+                if sym in parent_accs:
+                    parent_accs[sym].total_proceeds += lieu
 
             if new_qty <= 0:
                 del positions[sym]
+                parent_accs.pop(sym, None)
                 surviving_meta.pop(sym, None)
                 continue
 
@@ -103,6 +161,12 @@ def _apply_ex_date_actions(
                     "highest_close": new_high,
                 }
             )
+            if sym in parent_accs:
+                p_acc = parent_accs[sym]
+                p_acc.initial_quantity = max(1, int(Decimal(p_acc.initial_quantity) * ratio))
+                p_acc.entry_price = new_entry
+                p_acc.initial_stop = new_init
+
             if sym in surviving_meta:
                 meta = surviving_meta[sym]
                 meta_cur = round_to_tick(max(PENNY, meta.current_stop / ratio), Rounding.DOWN)
@@ -120,25 +184,50 @@ def _apply_ex_date_actions(
     return added_cash, split_ratios
 
 
+def _select_sim_sessions(
+    all_sessions: tuple[date, ...],
+    evaluation_sessions: int | None,
+    start_session: date | None,
+    end_session: date | None,
+    default_sessions: int,
+) -> tuple[date, ...]:
+    if start_session is not None or end_session is not None:
+        lo = start_session or all_sessions[0]
+        hi = end_session or all_sessions[-1]
+        window = tuple(s for s in all_sessions if lo <= s <= hi)
+        if not window:
+            raise DataQualityError(f"no sessions found between {lo} and {hi}")
+        return window
+
+    eval_len = evaluation_sessions or default_sessions
+    if len(all_sessions) < eval_len:
+        raise DataQualityError(
+            f"snapshot has {len(all_sessions)} sessions, fewer than evaluation window {eval_len}"
+        )
+    return all_sessions[-eval_len:]
+
+
 def run_backtest(
     snapshot: LoadedSnapshot,
     profile: Profile,
     data_dir: Path,
     evaluation_sessions: int | None = None,
+    start_session: date | None = None,
+    end_session: date | None = None,
+    persist_artefacts: bool = True,
 ) -> BacktestResult:
-    """Run an event-driven daily simulation over ``evaluation_sessions`` of ``snapshot``."""
+    """Run an event-driven daily simulation over a session window of ``snapshot``."""
     history = MarketHistory(snapshot.bars, snapshot.rates, snapshot.corporate_actions)
-    all_sessions = history.sessions
-    eval_len = evaluation_sessions or profile.backtest.evaluation_sessions
-    if len(all_sessions) < eval_len:
-        raise DataQualityError(
-            f"snapshot has {len(all_sessions)} sessions, fewer than evaluation window {eval_len}"
-        )
+    sim_sessions = _select_sim_sessions(
+        all_sessions=history.sessions,
+        evaluation_sessions=evaluation_sessions,
+        start_session=start_session,
+        end_session=end_session,
+        default_sessions=profile.backtest.evaluation_sessions,
+    )
 
-    sim_sessions = all_sessions[-eval_len:]
-    # Total-return benchmark series across the evaluation window for fair alpha/beta comparison.
     end_bench_bars = history.view(sim_sessions[-1]).bars(
-        profile.regime.benchmark, lookback=eval_len, adjusted=True
+        profile.regime.benchmark, lookback=len(sim_sessions), adjusted=True
     )
     bench_tr_map: dict[date, Decimal] = {b.session: b.close for b in end_bench_bars}
 
@@ -149,7 +238,8 @@ def run_backtest(
         f"-{sim_sessions[-1].strftime('%Y%m%d')}-{short_fp}"
     )
     run_dir = data_dir / "runs" / run_id
-    run_dir.mkdir(parents=True, exist_ok=True)
+    if persist_artefacts:
+        run_dir.mkdir(parents=True, exist_ok=True)
 
     bt = profile.backtest
     cash = bt.initial_cash
@@ -157,11 +247,13 @@ def run_backtest(
     breaker_active = False
     rerisk_step = 0
     positions: dict[Symbol, PositionRecord] = {}
+    parent_accs: dict[Symbol, _ParentAccumulator] = {}
     queued_decision: Decision | None = None
 
     equity_curve: list[EquityPoint] = []
     fills: list[TradeFill] = []
     closed_slices: list[ClosedSlice] = []
+    parent_trades: list[ParentTrade] = []
     decision_lines: list[str] = []
 
     for session in sim_sessions:
@@ -177,6 +269,7 @@ def run_backtest(
         div_cash, split_ratios = _apply_ex_date_actions(
             session=session,
             positions=positions,
+            parent_accs=parent_accs,
             surviving_meta=surviving_meta,
             history=history,
         )
@@ -233,8 +326,25 @@ def run_backtest(
                     )
                 )
 
+                acc = parent_accs.get(pos.symbol)
+                if acc is not None:
+                    acc.total_proceeds += proceeds
+                    if intent.reason is IntentReason.TAKE_PROFIT_1:
+                        acc.scaled_out = True
+
                 rem = pos.quantity - qty
                 if rem <= 0:
+                    if acc is not None:
+                        parent_trades.append(
+                            _finalize_parent(
+                                acc=acc,
+                                exit_session=session,
+                                final_reason=intent.reason,
+                                sessions_held=pos.sessions_held,
+                                regime_bullish_at_exit=regime_now,
+                            )
+                        )
+                        del parent_accs[pos.symbol]
                     del positions[pos.symbol]
                 elif pos.symbol in surviving_meta:
                     positions[pos.symbol] = surviving_meta[pos.symbol].model_copy(
@@ -243,7 +353,6 @@ def run_backtest(
                 else:
                     positions[pos.symbol] = pos.model_copy(update={"quantity": rem})
 
-            # Carry forward updated stops/stages for held positions that had no sell intent.
             for sym, meta in surviving_meta.items():
                 if sym in positions:
                     positions[sym] = meta.model_copy(update={"quantity": positions[sym].quantity})
@@ -291,9 +400,10 @@ def run_backtest(
                 if init_stop >= fill_px:
                     init_stop = round_to_tick(fill_px * Decimal("0.92"), Rounding.DOWN)
 
+                sector = profile.universe.leaders[intent.symbol]
                 positions[intent.symbol] = PositionRecord(
                     symbol=intent.symbol,
-                    sector=profile.universe.leaders[intent.symbol],
+                    sector=sector,
                     quantity=qty,
                     entry_price=fill_px,
                     entry_session=session,
@@ -302,6 +412,18 @@ def run_backtest(
                     stage=PositionStage.ENTERED,
                     sessions_held=0,
                     highest_close=fill_px,
+                )
+                parent_accs[intent.symbol] = _ParentAccumulator(
+                    trade_id=f"{intent.symbol}-{session.isoformat()}",
+                    symbol=intent.symbol,
+                    sector=sector,
+                    entry_session=session,
+                    initial_quantity=qty,
+                    entry_price=fill_px,
+                    initial_stop=init_stop,
+                    gross_invested=total_cost,
+                    initial_risk_dollars=Decimal(qty) * (fill_px - init_stop),
+                    regime_bullish_at_entry=regime_now,
                 )
                 fills.append(
                     TradeFill(
@@ -371,6 +493,18 @@ def run_backtest(
                     regime_bullish_at_exit=regime_now,
                 )
             )
+            acc = parent_accs.pop(sym, None)
+            if acc is not None:
+                acc.total_proceeds += proceeds
+                parent_trades.append(
+                    _finalize_parent(
+                        acc=acc,
+                        exit_session=session,
+                        final_reason=stop_reason,
+                        sessions_held=pos.sessions_held,
+                        regime_bullish_at_exit=regime_now,
+                    )
+                )
             del positions[sym]
 
         # 3. Close: accrue daily T-bill yield on uninvested cash and mark portfolio to raw close.
@@ -426,57 +560,64 @@ def run_backtest(
                 benchmark_close=bench_close,
             )
         )
-        decision_lines.append(json.dumps(decision.model_dump(mode="json"), sort_keys=True))
+        if persist_artefacts:
+            decision_lines.append(json.dumps(decision.model_dump(mode="json"), sort_keys=True))
 
-    manifest_doc = {
-        "run_id": run_id,
-        "kind": "backtest",
-        "profile": {
-            "name": profile.profile.name,
-            "version": profile.profile.version,
-            "fingerprint": prof_fp,
-        },
-        "data": {
-            "snapshot_id": snapshot.manifest.snapshot_id,
-            "quality_grade": snapshot.manifest.quality_grade.value,
-            "providers": list(snapshot.manifest.providers),
-        },
-        "config": {
-            "start": sim_sessions[0].isoformat(),
-            "end": sim_sessions[-1].isoformat(),
-            "evaluation_sessions": len(sim_sessions),
-            "initial_cash": format(bt.initial_cash, "f"),
-            "slippage_bps": format(bt.slippage_bps, "f"),
-            "commission_per_share": format(bt.commission_per_share, "f"),
-            "min_commission": format(bt.min_commission, "f"),
-        },
-    }
-    (run_dir / "manifest.json").write_text(
-        json.dumps(manifest_doc, indent=2) + "\n", encoding="utf-8"
-    )
-    (run_dir / "decisions.jsonl").write_text("\n".join(decision_lines) + "\n", encoding="utf-8")
-
-    pl.DataFrame([pt.model_dump(mode="json") for pt in equity_curve]).write_parquet(
-        run_dir / "equity.parquet"
-    )
-    if fills:
-        pl.DataFrame([f.model_dump(mode="json") for f in fills]).write_parquet(
-            run_dir / "trades.parquet"
+    if persist_artefacts:
+        manifest_doc = {
+            "run_id": run_id,
+            "kind": "backtest",
+            "profile": {
+                "name": profile.profile.name,
+                "version": profile.profile.version,
+                "fingerprint": prof_fp,
+            },
+            "data": {
+                "snapshot_id": snapshot.manifest.snapshot_id,
+                "quality_grade": snapshot.manifest.quality_grade.value,
+                "providers": list(snapshot.manifest.providers),
+            },
+            "config": {
+                "start": sim_sessions[0].isoformat(),
+                "end": sim_sessions[-1].isoformat(),
+                "evaluation_sessions": len(sim_sessions),
+                "initial_cash": format(bt.initial_cash, "f"),
+                "slippage_bps": format(bt.slippage_bps, "f"),
+                "commission_per_share": format(bt.commission_per_share, "f"),
+                "min_commission": format(bt.min_commission, "f"),
+            },
+        }
+        (run_dir / "manifest.json").write_text(
+            json.dumps(manifest_doc, indent=2) + "\n", encoding="utf-8"
         )
-    else:
-        pl.DataFrame(
-            schema={
-                "session": pl.String,
-                "symbol": pl.String,
-                "side": pl.String,
-                "quantity": pl.Int64,
-                "fill_price": pl.String,
-                "commission": pl.String,
-                "reason": pl.String,
-                "realized_pnl": pl.String,
-                "return_pct": pl.String,
-            }
-        ).write_parquet(run_dir / "trades.parquet")
+        (run_dir / "decisions.jsonl").write_text("\n".join(decision_lines) + "\n", encoding="utf-8")
+
+        pl.DataFrame([pt.model_dump(mode="json") for pt in equity_curve]).write_parquet(
+            run_dir / "equity.parquet"
+        )
+        if fills:
+            pl.DataFrame([f.model_dump(mode="json") for f in fills]).write_parquet(
+                run_dir / "trades.parquet"
+            )
+        else:
+            pl.DataFrame(
+                schema={
+                    "session": pl.String,
+                    "symbol": pl.String,
+                    "side": pl.String,
+                    "quantity": pl.Int64,
+                    "fill_price": pl.String,
+                    "commission": pl.String,
+                    "reason": pl.String,
+                    "realized_pnl": pl.String,
+                    "return_pct": pl.String,
+                }
+            ).write_parquet(run_dir / "trades.parquet")
+
+        if parent_trades:
+            pl.DataFrame([p.model_dump(mode="json") for p in parent_trades]).write_parquet(
+                run_dir / "parent_trades.parquet"
+            )
 
     return BacktestResult(
         run_id=run_id,
@@ -490,6 +631,7 @@ def run_backtest(
         equity_curve=tuple(equity_curve),
         fills=tuple(fills),
         closed_slices=tuple(closed_slices),
+        parent_trades=tuple(parent_trades),
     )
 
 

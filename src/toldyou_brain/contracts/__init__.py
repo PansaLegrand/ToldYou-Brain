@@ -4,6 +4,7 @@ from toldyou_brain.contracts.backtest import (
     BacktestResult,
     ClosedSlice,
     EquityPoint,
+    ParentTrade,
     TradeFill,
 )
 from toldyou_brain.contracts.models import (
@@ -25,6 +26,7 @@ __all__ = [
     "IntentReason",
     "OrderIntent",
     "OrderType",
+    "ParentTrade",
     "PositionRecord",
     "PositionStage",
     "TradeFill",

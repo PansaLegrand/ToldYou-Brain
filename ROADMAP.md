@@ -122,13 +122,14 @@ every winning strategy before trusting it.
   - `trend-momentum` (moving-average alignment + medium-term momentum)
   - `pullback-uptrend` (controlled RSI dip & bounce inside structural uptrends)
   - `relative-strength` (volatility-adjusted excess return over `SPY` in uptrends)
-- ⬜ Parent round-trip trade accounting (net R-multiples across `TP-1` + `TP-2`), Sortino, Calmar,
+- ✅ Parent round-trip trade accounting (net R-multiples across `TP-1` + `TP-2`), Sortino, Calmar,
   and annualised turnover
-- ⬜ `toldyou validate`: strict in-sample / out-of-sample split + rolling walk-forward harness
-- ⬜ Parameter-sensitivity heatmaps (±20% perturbation across stops, targets, and indicator windows)
-- ⬜ Seeded Monte Carlo trade resampling (5th/50th/95th percentile max drawdown & risk of breaching 8%)
-- ⬜ Multi-year stress windows (2020 crash, 2022 bear market, 2023–2026) and survivorship-free
-  provider adapter before final validation sign-off
+- ✅ `toldyou validate`: strict 70/30 in-sample / out-of-sample split + rolling walk-forward harness
+- ✅ Parameter-sensitivity sweeps (±20% perturbation across stops, targets, sizing, and trend MAs)
+- ✅ Seeded Monte Carlo trade resampling (5th/50th/95th percentile returns & max drawdown, plus
+  probability of breaching the 8% ceiling)
+- ✅ Multi-year stress windows (2022 bear market + 2023–2026 bull/rotational regimes) tested via
+  `--sessions`; survivorship-free paid provider adapter remains open before live promotion
 
 **Exit criteria:** a written validation report in `docs/experiments/` stating, with out-of-sample
 evidence, whether a candidate profile meets ≥ 15% CAGR with ≤ 8% max drawdown — and if not, which

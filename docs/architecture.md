@@ -73,12 +73,14 @@ must be listed here and in `tests/architecture/test_layers.py`; an unlisted pack
 | 6 | `engine` | `decide()`: pure decision path shared by backtest and live | Exists |
 | 7 | `backtest` | Event-driven daily simulator around `engine` | Exists |
 | 7 | `live` | Single-session runner around `engine`; reconciles and writes intents | Exists |
-| 7 | `analytics` | Performance metrics, SPY attribution, regime splits, reports | Exists |
-| 8 | `cli` | `toldyou` command-line entry point | Exists |
+| 7 | `analytics` | Performance metrics, parent-trade accounting, SPY attribution, reports | Exists |
+| 8 | `validation` | IS/OOS split, walk-forward folds, ±20% sensitivity, Monte Carlo | Exists |
+| 9 | `cli` | `toldyou` command-line entry point | Exists |
 
 ```mermaid
 flowchart TD
-    cli --> backtest & live & analytics
+    cli --> validation & backtest & live & analytics
+    validation --> backtest & analytics
     backtest & live --> engine
     engine --> risk --> portfolio --> signals --> features
     features --> data & config & contracts

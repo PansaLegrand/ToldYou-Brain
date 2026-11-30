@@ -1,4 +1,4 @@
-"""``toldyou`` command-line entry point (layer 8)."""
+"""``toldyou`` command-line entry point (layer 9)."""
 
 import argparse
 import json
@@ -35,6 +35,7 @@ from toldyou_brain.data import (
     write_snapshot,
 )
 from toldyou_brain.live import run_live_session
+from toldyou_brain.validation import render_validation_markdown, run_validation
 
 
 def _cmd_version(_: argparse.Namespace) -> int:
@@ -194,6 +195,29 @@ def _cmd_compare(args: argparse.Namespace) -> int:
     return 0
 
 
+def _cmd_validate(args: argparse.Namespace) -> int:
+    try:
+        profile = load_profile(args.profile)
+        data_dir = resolve_data_dir(args.data_dir)
+        snapshot = load_snapshot(data_dir, snapshot_id=args.snapshot)
+        report = run_validation(
+            snapshot=snapshot,
+            profile=profile,
+            data_dir=data_dir,
+            evaluation_sessions=args.sessions,
+            folds=args.folds,
+            mc_paths=args.mc_paths,
+            seed=args.seed,
+        )
+    except (ToldYouError, ValueError) as exc:
+        print(f"FAIL {exc}", file=sys.stderr)
+        return 1
+
+    print(render_validation_markdown(report))
+    print(f"Validation artefacts written to: {report.output_dir}")
+    return 0
+
+
 def _cmd_decide(args: argparse.Namespace) -> int:
     try:
         profile = load_profile(args.profile)
@@ -275,6 +299,18 @@ def build_parser() -> argparse.ArgumentParser:
     cmp.add_argument("--sessions", type=int, default=None, help="override evaluation sessions")
     cmp.add_argument("--data-dir", type=Path, default=None)
     cmp.set_defaults(handler=_cmd_compare)
+
+    val = commands.add_parser(
+        "validate", help="run IS/OOS, walk-forward, sensitivity, and Monte Carlo validation"
+    )
+    val.add_argument("--profile", required=True, type=Path)
+    val.add_argument("--snapshot", type=str, default=None, help="snapshot id (default: latest)")
+    val.add_argument("--sessions", type=int, default=None, help="override evaluation sessions")
+    val.add_argument("--folds", type=int, default=4, help="walk-forward folds (default: 4)")
+    val.add_argument("--mc-paths", type=int, default=2000, help="Monte Carlo paths (default: 2000)")
+    val.add_argument("--seed", type=int, default=42, help="Monte Carlo RNG seed (default: 42)")
+    val.add_argument("--data-dir", type=Path, default=None)
+    val.set_defaults(handler=_cmd_validate)
 
     dec = commands.add_parser("decide", help="emit next-session order intents from latest snapshot")
     dec.add_argument("--profile", required=True, type=Path)
