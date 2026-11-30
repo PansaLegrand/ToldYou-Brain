@@ -1,0 +1,57 @@
+# core70: 30% cash floor, 8-10 equal-risk positions, ATR stops, staged take-profit,
+# account-level circuit breaker.
+#
+# Every key is explained in docs/strategy/core70/spec.md (rule IDs in brackets).
+# Changing anything here requires a version bump, a spec update, and a changelog entry
+# with the new fingerprint: `uv run toldyou profile fingerprint profiles/core70.toml`.
+
+[profile]
+name = "core70"
+version = "0.1.0"
+status = "research"
+description = "Long-only US equities: 70% max stock exposure, 30% cash floor, equal-risk sizing."
+
+[allocation]                    # [ALLOC]
+target_stock_exposure = 0.70    # ALLOC-1
+cash_floor = 0.30               # ALLOC-1
+trim_above = 0.75               # ALLOC-2
+refill_below = 0.65             # ALLOC-3
+cash_yield_series = "FRED:DTB3" # ALLOC-4
+
+[holdings]                      # [HOLD]
+min_positions = 8
+max_positions = 10
+
+[sizing]                        # [SIZE]
+risk_per_position = 0.006       # SIZE-1: 0.6% of equity lost at the initial stop
+max_risk_per_position = 0.008   # SIZE-2
+min_position_weight = 0.05      # SIZE-3: skip names whose stop is too wide
+max_position_weight = 0.10      # SIZE-3: cap names whose stop is very tight
+
+[concentration]                 # [CONC]
+max_sector_weight = 0.25
+max_names_per_sector = 3
+
+[stops]                         # [STOP]
+atr_period = 20                 # STOP-1
+atr_multiple = 2.25             # STOP-1
+time_stop_sessions = 60         # STOP-3: about three months
+thesis_stop = true              # STOP-2
+
+[take_profit]                   # [TP]
+stage1_r_multiple = 1.5         # TP-1
+stage1_fraction = 0.5           # TP-1
+breakeven_after_stage1 = true   # TP-1
+trail_atr_multiple = 2.0        # TP-2
+trail_ma_period = 20            # TP-2
+
+[circuit_breaker]               # [CB]
+drawdown_trigger = 0.05         # CB-1
+reduced_stock_exposure = 0.35   # CB-1
+reset_drawdown = 0.03           # CB-2
+reset_on_regime = true          # CB-2
+rerisk_steps = 2                # CB-2
+
+[regime]                        # [REG]
+benchmark = "SPY"
+ma_period = 200
