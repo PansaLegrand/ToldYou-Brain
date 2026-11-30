@@ -4,10 +4,30 @@ import argparse
 import json
 import sys
 from collections.abc import Sequence
+from datetime import UTC, date, datetime, timedelta
+from math import ceil
 from pathlib import Path
 
 from toldyou_brain import __version__
+from toldyou_brain.analytics import render_markdown_report, summarize_backtest
+from toldyou_brain.backtest import run_backtest
 from toldyou_brain.config import ProfileError, fingerprint, load_profile
+from toldyou_brain.core import ToldYouError
+from toldyou_brain.data import (
+    BarProvider,
+    CsvDirBarProvider,
+    CsvRateProvider,
+    FredCsvRateProvider,
+    RateProvider,
+    SyntheticBarProvider,
+    SyntheticRateProvider,
+    YFinanceBarProvider,
+    load_snapshot,
+    resolve_data_dir,
+    validate_dataset,
+    write_snapshot,
+)
+from toldyou_brain.live import run_live_session
 
 
 def _cmd_version(_: argparse.Namespace) -> int:
@@ -50,6 +70,116 @@ def _cmd_profile_fingerprint(args: argparse.Namespace) -> int:
     return 0
 
 
+def _select_providers(provider_name: str, csv_dir: Path | None) -> tuple[BarProvider, RateProvider]:
+    if provider_name == "synthetic":
+        return SyntheticBarProvider(), SyntheticRateProvider()
+    if provider_name == "yfinance":
+        return YFinanceBarProvider(), FredCsvRateProvider()
+    if provider_name == "csv":
+        if csv_dir is None:
+            raise ToldYouError("--csv-dir is required when --provider=csv")
+        return CsvDirBarProvider(csv_dir), CsvRateProvider(csv_dir)
+    raise ToldYouError(f"unsupported provider: {provider_name}")
+
+
+def _cmd_data_ingest(args: argparse.Namespace) -> int:
+    try:
+        profile = load_profile(args.profile)
+        data_dir = resolve_data_dir(args.data_dir)
+        end_date = (
+            date.fromisoformat(args.end)
+            if args.end is not None
+            else datetime.now(tz=UTC).date() - timedelta(days=1)
+        )
+        eval_sessions = args.sessions or profile.backtest.evaluation_sessions
+        min_sessions = eval_sessions + profile.warmup_sessions
+        calendar_days = ceil(min_sessions * 1.58) + 15
+        start_date = end_date - timedelta(days=calendar_days)
+
+        bar_provider, rate_provider = _select_providers(args.provider, args.csv_dir)
+        symbols = profile.required_symbols
+        bars = bar_provider.fetch_bars(symbols, start=start_date, end=end_date)
+        rates = rate_provider.fetch_rates(
+            profile.allocation.cash_yield_series, start=start_date, end=end_date
+        )
+        summary = validate_dataset(
+            bars=bars,
+            rates=rates,
+            required_symbols=symbols,
+            min_sessions=min_sessions,
+        )
+        manifest = write_snapshot(
+            data_dir=data_dir,
+            bars=bars,
+            rates=rates,
+            summary=summary,
+            providers=[bar_provider.name, rate_provider.name],
+            grades=[bar_provider.quality_grade, rate_provider.quality_grade],
+        )
+    except ToldYouError as exc:
+        print(f"FAIL {exc}", file=sys.stderr)
+        return 1
+
+    print(
+        f"OK   snapshot={manifest.snapshot_id} grade={manifest.quality_grade.value} "
+        f"symbols={summary.symbol_count} bars={summary.total_bars} "
+        f"range={summary.first_session}..{summary.last_session}"
+    )
+    return 0
+
+
+def _cmd_backtest(args: argparse.Namespace) -> int:
+    try:
+        profile = load_profile(args.profile)
+        data_dir = resolve_data_dir(args.data_dir)
+        snapshot = load_snapshot(data_dir, snapshot_id=args.snapshot)
+        result = run_backtest(
+            snapshot=snapshot,
+            profile=profile,
+            data_dir=data_dir,
+            evaluation_sessions=args.sessions,
+        )
+        summary = summarize_backtest(result)
+        report = render_markdown_report(result, summary)
+    except ToldYouError as exc:
+        print(f"FAIL {exc}", file=sys.stderr)
+        return 1
+
+    print(report)
+    print(f"Artefacts written to: {result.run_dir}")
+    return 0
+
+
+def _cmd_decide(args: argparse.Namespace) -> int:
+    try:
+        profile = load_profile(args.profile)
+        data_dir = resolve_data_dir(args.data_dir)
+        snapshot = load_snapshot(data_dir, snapshot_id=args.snapshot)
+        out = run_live_session(
+            snapshot=snapshot,
+            profile=profile,
+            data_dir=data_dir,
+            account_path=args.account,
+        )
+    except ToldYouError as exc:
+        print(f"FAIL {exc}", file=sys.stderr)
+        return 1
+
+    payload = {
+        "run_id": out.decision.run_id,
+        "session_as_of": out.decision.session_as_of,
+        "equity": format(out.decision.equity, "f"),
+        "regime_bullish": out.decision.regime_bullish,
+        "breaker_active": out.decision.breaker.breaker_active,
+        "intents_count": len(out.decision.intents),
+        "intents_path": str(out.intents_path),
+        "audit_path": str(out.audit_path),
+        "intents": [intent.model_dump(mode="json") for intent in out.decision.intents],
+    }
+    print(json.dumps(payload, indent=2))
+    return 0
+
+
 def build_parser() -> argparse.ArgumentParser:
     parser = argparse.ArgumentParser(prog="toldyou", description="ToldYou-Brain command line.")
     commands = parser.add_subparsers(dest="command", required=True)
@@ -71,6 +201,36 @@ def build_parser() -> argparse.ArgumentParser:
     fp = profile_commands.add_parser("fingerprint", help="print a profile's fingerprint")
     fp.add_argument("path", type=Path)
     fp.set_defaults(handler=_cmd_profile_fingerprint)
+
+    data = commands.add_parser("data", help="ingest and snapshot market data")
+    data_commands = data.add_subparsers(dest="data_command", required=True)
+    ingest = data_commands.add_parser("ingest", help="fetch bars + rates and freeze a snapshot")
+    ingest.add_argument("--profile", required=True, type=Path)
+    ingest.add_argument(
+        "--provider",
+        choices=("yfinance", "synthetic", "csv"),
+        default="yfinance",
+        help="market data source (default: yfinance; use synthetic for offline runs)",
+    )
+    ingest.add_argument("--csv-dir", type=Path, default=None)
+    ingest.add_argument("--end", type=str, default=None, help="end session YYYY-MM-DD")
+    ingest.add_argument("--sessions", type=int, default=None, help="override evaluation sessions")
+    ingest.add_argument("--data-dir", type=Path, default=None)
+    ingest.set_defaults(handler=_cmd_data_ingest)
+
+    bt = commands.add_parser("backtest", help="run a daily event-driven backtest")
+    bt.add_argument("--profile", required=True, type=Path)
+    bt.add_argument("--snapshot", type=str, default=None, help="snapshot id (default: latest)")
+    bt.add_argument("--sessions", type=int, default=None, help="override evaluation sessions")
+    bt.add_argument("--data-dir", type=Path, default=None)
+    bt.set_defaults(handler=_cmd_backtest)
+
+    dec = commands.add_parser("decide", help="emit next-session order intents from latest snapshot")
+    dec.add_argument("--profile", required=True, type=Path)
+    dec.add_argument("--snapshot", type=str, default=None, help="snapshot id (default: latest)")
+    dec.add_argument("--account", type=Path, default=None, help="executor AccountSnapshot JSON")
+    dec.add_argument("--data-dir", type=Path, default=None)
+    dec.set_defaults(handler=_cmd_decide)
 
     return parser
 

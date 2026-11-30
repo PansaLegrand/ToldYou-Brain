@@ -17,11 +17,11 @@ htmlcov/
 # Notebooks
 .ipynb_checkpoints/
 
-# Data & outputs (never commit market data or run artefacts)
-data/
-cache/
-runs/
-reports/
+# Data & outputs at repo root (never commit market data or run artefacts)
+/data/
+/cache/
+/runs/
+/reports/
 *.parquet
 
 # Secrets

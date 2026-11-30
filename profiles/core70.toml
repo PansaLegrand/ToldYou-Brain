@@ -1,5 +1,5 @@
 # core70: 30% cash floor, 8-10 equal-risk positions, ATR stops, staged take-profit,
-# account-level circuit breaker.
+# account-level circuit breaker, focused on North American >$10B sector leaders.
 #
 # Every key is explained in docs/strategy/core70/spec.md (rule IDs in brackets).
 # Changing anything here requires a version bump, a spec update, and a changelog entry
@@ -7,9 +7,34 @@
 
 [profile]
 name = "core70"
-version = "0.1.0"
+version = "0.2.0"
 status = "research"
-description = "Long-only US equities: 70% max stock exposure, 30% cash floor, equal-risk sizing."
+description = "Long-only North American >$10B sector leaders: 70% max stock exposure, 30% cash floor, equal-risk sizing."
+
+[universe]                      # [UNIV]
+region = "north-america"        # UNIV-1: US/North America primary listing
+min_market_cap_usd = 10000000000 # UNIV-1: $10B+ market-cap precondition
+
+[universe.leaders]              # UNIV-2: user-curated sector leaders (one per sector/sub-sector)
+AAPL = "consumer-tech"
+AMGN = "biotech"
+AMZN = "consumer-discretionary"
+CAT = "industrials"
+COST = "consumer-staples"
+GOOGL = "communication-services"
+JPM = "finance"
+LLY = "pharmaceuticals"
+MSFT = "software"
+NEE = "utilities"
+NVDA = "semiconductors"
+XOM = "energy"
+
+[signal]                        # [SIG]
+strategy = "trend-momentum"     # SIG-1
+fast_ma_period = 20             # SIG-1
+slow_ma_period = 50             # SIG-1
+momentum_lookback = 60          # SIG-1
+thesis_break_below_slow_ma_pct = 0.03 # STOP-2
 
 [allocation]                    # [ALLOC]
 target_stock_exposure = 0.70    # ALLOC-1
@@ -55,3 +80,10 @@ rerisk_steps = 2                # CB-2
 [regime]                        # [REG]
 benchmark = "SPY"
 ma_period = 200
+
+[backtest]                      # [BT]
+evaluation_sessions = 252       # BT-1: 1 trading year evaluation window
+initial_cash = 100000
+slippage_bps = 5
+commission_per_share = 0.005
+min_commission = 1.00

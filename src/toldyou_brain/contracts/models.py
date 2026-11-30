@@ -1,0 +1,163 @@
+"""Core contract models between ToldYou-Brain and an external executor."""
+
+from datetime import date, datetime
+from decimal import Decimal
+from enum import StrEnum
+from typing import Literal, Self
+
+from pydantic import (
+    BaseModel,
+    ConfigDict,
+    Field,
+    field_serializer,
+    field_validator,
+    model_validator,
+)
+
+from toldyou_brain.core import ExitReason, Side, Symbol, parse_symbol
+
+CONTRACT_SCHEMA_VERSION: Literal["0.1"] = "0.1"
+
+
+class OrderType(StrEnum):
+    MARKET = "MARKET"
+    LIMIT = "LIMIT"
+
+
+class IntentReason(StrEnum):
+    ENTRY = "entry"
+    INITIAL_STOP = ExitReason.INITIAL_STOP.value
+    BREAKEVEN_STOP = ExitReason.BREAKEVEN_STOP.value
+    TRAIL_STOP = ExitReason.TRAIL_STOP.value
+    TIME_STOP = ExitReason.TIME_STOP.value
+    THESIS_STOP = ExitReason.THESIS_STOP.value
+    TAKE_PROFIT_1 = ExitReason.TAKE_PROFIT_1.value
+    CIRCUIT_BREAKER = ExitReason.CIRCUIT_BREAKER.value
+    REBALANCE_TRIM = ExitReason.REBALANCE_TRIM.value
+
+
+class PositionStage(StrEnum):
+    """Per-position lifecycle state for staged exits."""
+
+    ENTERED = "entered"
+    SCALED_OUT = "scaled_out"
+
+
+class OrderIntent(BaseModel):
+    """A single auditable, idempotent, expiring order instruction emitted by the brain."""
+
+    model_config = ConfigDict(frozen=True, extra="forbid")
+
+    schema_version: Literal["0.1"] = CONTRACT_SCHEMA_VERSION
+    intent_id: str = Field(min_length=1)
+    run_id: str = Field(min_length=1)
+    session: date
+    created_at: datetime
+    valid_until: datetime
+    symbol: Symbol
+    side: Side
+    quantity: int = Field(gt=0)
+    order_type: OrderType
+    limit_price: Decimal | None = Field(default=None, gt=0)
+    protective_stop: Decimal | None = Field(default=None, gt=0)
+    reason: IntentReason
+    rationale: str = Field(min_length=1)
+    risk_at_stop_pct_equity: Decimal | None = Field(default=None, ge=0, lt=1)
+    strategy: str = Field(min_length=1)
+
+    @field_validator("symbol", mode="before")
+    @classmethod
+    def _canonical(cls, value: object) -> Symbol:
+        if not isinstance(value, str):
+            raise ValueError("symbol must be a string")
+        return parse_symbol(value)
+
+    @model_validator(mode="after")
+    def _check_order(self) -> Self:
+        if self.created_at.tzinfo is None or self.valid_until.tzinfo is None:
+            raise ValueError("created_at and valid_until must be timezone-aware")
+        if self.valid_until <= self.created_at:
+            raise ValueError("valid_until must be after created_at")
+        if self.order_type is OrderType.LIMIT and self.limit_price is None:
+            raise ValueError("LIMIT intent requires limit_price")
+        if self.order_type is OrderType.MARKET and self.limit_price is not None:
+            raise ValueError("MARKET intent must not set limit_price")
+        return self
+
+    @field_serializer("limit_price", "protective_stop", "risk_at_stop_pct_equity")
+    def _serialise_decimal(self, value: Decimal | None) -> str | None:
+        return None if value is None else format(value, "f")
+
+
+class PositionRecord(BaseModel):
+    """Tracked state of one open long position."""
+
+    model_config = ConfigDict(frozen=True, extra="forbid")
+
+    symbol: Symbol
+    sector: str = Field(min_length=1)
+    quantity: int = Field(gt=0)
+    entry_price: Decimal = Field(gt=0)
+    entry_session: date
+    initial_stop: Decimal = Field(gt=0)
+    current_stop: Decimal = Field(gt=0)
+    stage: PositionStage = PositionStage.ENTERED
+    sessions_held: int = Field(ge=0)
+    highest_close: Decimal = Field(gt=0)
+
+    @field_validator("symbol", mode="before")
+    @classmethod
+    def _canonical(cls, value: object) -> Symbol:
+        if not isinstance(value, str):
+            raise ValueError("symbol must be a string")
+        return parse_symbol(value)
+
+    @property
+    def initial_r(self) -> Decimal:
+        """Initial risk per share (``entry_price - initial_stop``)."""
+        return self.entry_price - self.initial_stop
+
+    @model_validator(mode="after")
+    def _check(self) -> Self:
+        if self.initial_stop >= self.entry_price:
+            raise ValueError("initial_stop must be below entry_price for a long position")
+        return self
+
+    @field_serializer("entry_price", "initial_stop", "current_stop", "highest_close")
+    def _serialise_decimal(self, value: Decimal) -> str:
+        return format(value, "f")
+
+
+class AccountSnapshot(BaseModel):
+    """Point-in-time account state supplied by the executor (or simulated book)."""
+
+    model_config = ConfigDict(frozen=True, extra="forbid")
+
+    schema_version: Literal["0.1"] = CONTRACT_SCHEMA_VERSION
+    as_of: date
+    cash: Decimal = Field(ge=0)
+    equity_high_water_mark: Decimal = Field(gt=0)
+    breaker_active: bool = False
+    rerisk_step: int = Field(default=0, ge=0, le=10)
+    open_order_symbols: tuple[Symbol, ...] = ()
+    positions: tuple[PositionRecord, ...] = ()
+
+    @field_validator("open_order_symbols", mode="before")
+    @classmethod
+    def _normalise_open(cls, raw: object) -> tuple[Symbol, ...]:
+        if isinstance(raw, list | tuple):
+            return tuple(parse_symbol(str(item)) for item in raw)
+        raise ValueError("open_order_symbols must be a sequence")
+
+    @model_validator(mode="after")
+    def _unique_positions(self) -> Self:
+        seen: set[Symbol] = set()
+        for pos in self.positions:
+            if pos.symbol in seen:
+                raise ValueError(f"duplicate position symbol: {pos.symbol}")
+            seen.add(pos.symbol)
+        return self
+
+    @field_serializer("cash", "equity_high_water_mark")
+    def _serialise_decimal(self, value: Decimal) -> str:
+        return format(value, "f")

@@ -19,7 +19,7 @@ def test_validate_ok(capsys: pytest.CaptureFixture[str]) -> None:
     assert main(["profile", "validate", CORE70]) == 0
     out = capsys.readouterr().out
     assert "OK" in out
-    assert "core70 0.1.0" in out
+    assert "core70 0.2.0" in out
 
 
 def test_validate_reports_failures(tmp_path: Path, capsys: pytest.CaptureFixture[str]) -> None:
@@ -43,4 +43,52 @@ def test_single_profile_commands_fail_cleanly(
     command: str, tmp_path: Path, capsys: pytest.CaptureFixture[str]
 ) -> None:
     assert main(["profile", command, str(tmp_path / "missing.toml")]) == 1
+    assert "FAIL" in capsys.readouterr().err
+
+
+def test_end_to_end_cli_ingest_backtest_decide(
+    tmp_path: Path, capsys: pytest.CaptureFixture[str]
+) -> None:
+    data_dir = str(tmp_path / "store")
+    rc_ing = main(
+        [
+            "data",
+            "ingest",
+            "--profile",
+            CORE70,
+            "--provider",
+            "synthetic",
+            "--end",
+            "2026-11-27",
+            "--sessions",
+            "60",
+            "--data-dir",
+            data_dir,
+        ]
+    )
+    assert rc_ing == 0
+    assert "OK   snapshot=snap-" in capsys.readouterr().out
+
+    rc_bt = main(["backtest", "--profile", CORE70, "--sessions", "60", "--data-dir", data_dir])
+    assert rc_bt == 0
+    bt_out = capsys.readouterr().out
+    assert "# Backtest Report: `core70`" in bt_out
+
+    rc_dec = main(["decide", "--profile", CORE70, "--data-dir", data_dir])
+    assert rc_dec == 0
+    dec_json = json.loads(capsys.readouterr().out)
+    assert dec_json["session_as_of"] == "2026-11-27"
+    assert Path(dec_json["intents_path"]).exists()
+    assert Path(dec_json["audit_path"]).exists()
+
+
+def test_cli_pipeline_error_paths(tmp_path: Path, capsys: pytest.CaptureFixture[str]) -> None:
+    empty_dir = str(tmp_path / "empty")
+    assert main(["data", "ingest", "--profile", CORE70, "--provider", "csv"]) == 1
+    assert "--csv-dir" in capsys.readouterr().err
+
+    assert main(["backtest", "--profile", CORE70, "--data-dir", empty_dir]) == 1
+    assert "FAIL" in capsys.readouterr().err
+
+    assert main(["decide", "--profile", CORE70, "--data-dir", empty_dir]) == 1
     assert "FAIL" in capsys.readouterr().err

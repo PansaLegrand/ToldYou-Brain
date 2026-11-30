@@ -4,18 +4,22 @@ Every field documented here must also be explained in ``docs/strategy/<name>/spe
 Unknown keys are rejected so a typo can never silently fall back to a default.
 """
 
+import re
 from decimal import Decimal
 from enum import StrEnum
 from typing import Annotated, Self
 
 from pydantic import BaseModel, ConfigDict, Field, field_validator, model_validator
 
-from toldyou_brain.core import parse_symbol
+from toldyou_brain.core import Symbol, parse_symbol
 
 Fraction = Annotated[Decimal, Field(gt=0, lt=1)]
 """A ratio strictly between 0 and 1, e.g. 0.70 for 70%."""
 
 PositiveDecimal = Annotated[Decimal, Field(gt=0)]
+NonNegativeDecimal = Annotated[Decimal, Field(ge=0)]
+
+_SLUG_RE = re.compile(r"^[a-z0-9][a-z0-9-]{0,62}$")
 
 
 class _Section(BaseModel):
@@ -31,10 +35,51 @@ class ProfileStatus(StrEnum):
 
 
 class ProfileMeta(_Section):
-    name: str = Field(pattern=r"^[a-z0-9][a-z0-9-]{0,62}$")
+    name: str = Field(pattern=_SLUG_RE)
     version: str = Field(pattern=r"^(0|[1-9]\d*)\.(0|[1-9]\d*)\.(0|[1-9]\d*)$")
     status: ProfileStatus
     description: str = Field(min_length=1)
+
+
+class Universe(_Section):
+    """User-curated watchlist of liquid sector leaders."""
+
+    region: str = Field(pattern=_SLUG_RE)
+    min_market_cap_usd: int = Field(ge=1_000_000_000)
+    leaders: dict[Symbol, str]
+
+    @field_validator("leaders", mode="before")
+    @classmethod
+    def _normalise_leaders(cls, raw: object) -> dict[Symbol, str]:
+        if not isinstance(raw, dict) or not raw:
+            raise ValueError("leaders must be a non-empty symbol -> sector mapping")
+        cleaned: dict[Symbol, str] = {}
+        for key, sector in raw.items():
+            if not isinstance(key, str) or not isinstance(sector, str):
+                raise ValueError("leaders keys and values must be strings")
+            if not _SLUG_RE.fullmatch(sector):
+                raise ValueError(f"sector {sector!r} must be lowercase kebab-case")
+            sym = parse_symbol(key)
+            if sym in cleaned:
+                raise ValueError(f"duplicate canonical symbol in leaders: {sym}")
+            cleaned[sym] = sector
+        return dict(sorted(cleaned.items()))
+
+
+class SignalConfig(_Section):
+    """Parameters for the pluggable entry/thesis signal strategy."""
+
+    strategy: str = Field(pattern=_SLUG_RE)
+    fast_ma_period: int = Field(ge=2, le=250)
+    slow_ma_period: int = Field(ge=5, le=500)
+    momentum_lookback: int = Field(ge=5, le=500)
+    thesis_break_below_slow_ma_pct: Fraction
+
+    @model_validator(mode="after")
+    def _check(self) -> Self:
+        if self.fast_ma_period >= self.slow_ma_period:
+            raise ValueError("fast_ma_period must be < slow_ma_period")
+        return self
 
 
 class Allocation(_Section):
@@ -118,19 +163,33 @@ class CircuitBreaker(_Section):
 
 
 class Regime(_Section):
-    benchmark: str
+    benchmark: Symbol
     ma_period: int = Field(ge=2, le=500)
 
-    @field_validator("benchmark")
+    @field_validator("benchmark", mode="before")
     @classmethod
-    def _canonical(cls, value: str) -> str:
+    def _canonical(cls, value: object) -> Symbol:
+        if not isinstance(value, str):
+            raise ValueError("benchmark must be a string ticker")
         return parse_symbol(value)
+
+
+class BacktestDefaults(_Section):
+    """Default evaluation window and cost assumptions for running the profile."""
+
+    evaluation_sessions: int = Field(ge=20, le=5000)
+    initial_cash: PositiveDecimal
+    slippage_bps: NonNegativeDecimal = Field(le=500)
+    commission_per_share: NonNegativeDecimal = Field(le=1)
+    min_commission: NonNegativeDecimal = Field(le=50)
 
 
 class Profile(_Section):
     """A complete, validated strategy profile."""
 
     profile: ProfileMeta
+    universe: Universe
+    signal: SignalConfig
     allocation: Allocation
     holdings: Holdings
     sizing: Sizing
@@ -139,6 +198,28 @@ class Profile(_Section):
     take_profit: TakeProfit
     circuit_breaker: CircuitBreaker
     regime: Regime
+    backtest: BacktestDefaults
+
+    @property
+    def warmup_sessions(self) -> int:
+        """Extra historical sessions needed before ``evaluation_sessions`` so MAs/ATRs are warm."""
+        return (
+            max(
+                self.regime.ma_period,
+                self.signal.slow_ma_period,
+                self.signal.momentum_lookback,
+                self.stops.atr_period + 1,
+                self.take_profit.trail_ma_period,
+            )
+            + 5
+        )
+
+    @property
+    def required_symbols(self) -> list[Symbol]:
+        """All symbols needed by this profile (universe leaders + regime benchmark)."""
+        symbols = set(self.universe.leaders.keys())
+        symbols.add(self.regime.benchmark)
+        return sorted(symbols)
 
     @model_validator(mode="after")
     def _cross_section(self) -> Self:
@@ -153,4 +234,6 @@ class Profile(_Section):
             raise ValueError(
                 "max_positions at min_position_weight must fit within target_stock_exposure"
             )
+        if len(self.universe.leaders) < self.holdings.min_positions:
+            raise ValueError("universe.leaders must contain at least holdings.min_positions names")
         return self

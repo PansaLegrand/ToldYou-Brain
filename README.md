@@ -135,21 +135,21 @@ Prices and quantities are decimal strings, never floats.
 ```
 toldyou-brain/
 ├── src/toldyou_brain/
-│   ├── core/          # domain types, Decimal money helpers          (exists)
-│   ├── config/        # profile schema, loader, fingerprint          (exists)
-│   ├── cli.py         # `toldyou` entry point                        (exists)
-│   ├── contracts/     # order intent + account snapshot schemas      (Phase 3)
-│   ├── data/          # providers, Parquet store, snapshots          (Phase 1)
-│   ├── features/      # ATR, MAs, volatility, regime                 (Phase 2)
-│   ├── signals/       # strategy interface + reference strategies    (Phase 5)
-│   ├── portfolio/     # sizing, constraints, target construction     (Phase 3)
-│   ├── risk/          # stops, take-profit lifecycle, breakers       (Phase 3)
-│   ├── engine/        # decide(): the one decision path              (Phase 3)
-│   ├── backtest/      # event-driven daily simulator                 (Phase 4)
-│   ├── analytics/     # metrics, attribution, reports                (Phase 4)
-│   └── live/          # scheduled runner, intent publishing          (Phase 6)
+│   ├── core/          # domain types, Decimal money helpers
+│   ├── config/        # profile schema, loader, fingerprint
+│   ├── contracts/     # order intent, account snapshot, and backtest schemas
+│   ├── data/          # providers (yfinance/FRED/CSV/synthetic), snapshots, MarketView
+│   ├── features/      # ATR, SMA, momentum, regime filter
+│   ├── signals/       # strategy interface + reference trend-momentum strategy
+│   ├── portfolio/     # equal-risk sizing, sector caps, cash-floor selection
+│   ├── risk/          # stops, staged take-profit lifecycle, circuit breakers
+│   ├── engine/        # decide(): the one pure decision path
+│   ├── backtest/      # event-driven daily simulator
+│   ├── analytics/     # metrics, SPY alpha/beta, regime splits, Markdown reports
+│   ├── live/          # single-session runner, reconciliation, intent output
+│   └── cli.py         # `toldyou` entry point
 ├── profiles/          # strategy profiles (TOML), e.g. core70.toml
-├── tests/             # unit, architecture, and docs-consistency tests
+├── tests/             # unit, property, architecture, e2e, and docs-consistency tests
 └── docs/              # architecture, data, backtesting, ops, strategy specs, ADRs
 ```
 
@@ -187,14 +187,26 @@ exists primarily to tell you whether you actually have it.
 
 ## Getting started
 
-There is no trading logic yet. What exists today is the foundation: domain types, the strategy
-profile system, and the quality gates. See [ROADMAP.md](ROADMAP.md) for what comes next.
+The full vertical pipeline runs end-to-end out of the box on a user-curated universe of North
+American ≥ \$10B sector leaders (`profiles/core70.toml`), over a 1-year (252-session) evaluation
+window:
 
 ```bash
-uv sync                                               # Python 3.12 + dev tools
-uv run pytest                                         # tests, incl. architecture + docs checks
-uv run toldyou profile validate profiles/core70.toml  # validate a strategy profile
-uv run toldyou profile show profiles/core70.toml      # print the parsed profile as JSON
+uv sync
+
+# 1. Ingest bars + cash yields into a content-hashed Parquet snapshot
+#    Use --provider yfinance for live market data (free, 0 API keys),
+#    or --provider synthetic for an instant offline smoke run:
+uv run toldyou data ingest --profile profiles/core70.toml --provider yfinance
+
+# 2. Run the 1-year event-driven backtest and generate report.md + Parquet artefacts:
+uv run toldyou backtest --profile profiles/core70.toml
+
+# 3. Emit next-session OrderIntent JSON (ready for a separate executor):
+uv run toldyou decide --profile profiles/core70.toml
+
+# 4. Run quality gates (lint, types, unit/property/architecture/docs tests):
+uv run pytest
 ```
 
 ## Contributing
