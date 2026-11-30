@@ -27,10 +27,14 @@ def _with(section: str, key: str, value: object) -> dict[str, Any]:
 def test_core70_loads_with_exact_decimals() -> None:
     profile = load_profile(CORE70)
     assert profile.profile.name == "core70"
+    assert profile.profile.version == "0.2.0"
     assert profile.profile.status is ProfileStatus.RESEARCH
     assert profile.allocation.cash_floor == Decimal("0.30")
     assert profile.sizing.risk_per_position == Decimal("0.006")
     assert profile.regime.benchmark == "SPY"
+    assert len(profile.universe.leaders) == 12
+    assert "SPY" in profile.required_symbols
+    assert profile.warmup_sessions == 205
 
 
 @pytest.mark.parametrize(
@@ -51,6 +55,12 @@ def test_core70_loads_with_exact_decimals() -> None:
         ("profile", "version", "1.0"),
         ("profile", "status", "yolo"),
         ("regime", "benchmark", "not a ticker"),
+        ("regime", "benchmark", 123),
+        ("signal", "fast_ma_period", 60),  # >= slow_ma_period
+        ("universe", "leaders", {}),  # empty
+        ("universe", "leaders", {"AAPL": "Bad Sector"}),  # invalid sector slug
+        ("universe", "leaders", {"AAPL": 123}),
+        ("universe", "leaders", {"BRK-B": "finance", "BRK/B": "finance"}),  # duplicate canonical
     ],
 )
 def test_invalid_profiles_are_rejected(section: str, key: str, value: object) -> None:
@@ -61,6 +71,12 @@ def test_invalid_profiles_are_rejected(section: str, key: str, value: object) ->
 def test_positions_must_fit_at_min_weight() -> None:
     data = _with("holdings", "max_positions", 20)  # 20 x 5% = 100% > 70%
     with pytest.raises(ValidationError, match="must fit"):
+        Profile.model_validate(data)
+
+
+def test_universe_must_have_at_least_min_positions() -> None:
+    data = _with("universe", "leaders", {"AAPL": "tech", "MSFT": "software"})
+    with pytest.raises(ValidationError, match="min_positions"):
         Profile.model_validate(data)
 
 

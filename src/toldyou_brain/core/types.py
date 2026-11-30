@@ -1,6 +1,7 @@
 """Core domain types shared by every layer."""
 
 import re
+from collections.abc import Sequence
 from datetime import date
 from decimal import Decimal
 from enum import StrEnum
@@ -33,8 +34,43 @@ class Side(StrEnum):
     SELL = "SELL"
 
 
+class QualityGrade(StrEnum):
+    """Confidence level of a data provider or snapshot (docs/data.md section 4)."""
+
+    PROTOTYPE = "prototype"
+    RESEARCH = "research"
+    VALIDATED = "validated"
+
+
+QUALITY_RANK: dict[QualityGrade, int] = {
+    QualityGrade.PROTOTYPE: 0,
+    QualityGrade.RESEARCH: 1,
+    QualityGrade.VALIDATED: 2,
+}
+
+
+def min_quality(grades: Sequence[QualityGrade]) -> QualityGrade:
+    """Return the lowest quality grade in ``grades`` (defaults to ``PROTOTYPE`` if empty)."""
+    if not grades:
+        return QualityGrade.PROTOTYPE
+    return min(grades, key=lambda grade: QUALITY_RANK[grade])
+
+
+class ExitReason(StrEnum):
+    """First-class exit or reduction reasons recorded on intents and trades."""
+
+    INITIAL_STOP = "initial_stop"
+    BREAKEVEN_STOP = "breakeven_stop"
+    TRAIL_STOP = "trail_stop"
+    TIME_STOP = "time_stop"
+    THESIS_STOP = "thesis_stop"
+    TAKE_PROFIT_1 = "take_profit_1"
+    CIRCUIT_BREAKER = "circuit_breaker"
+    REBALANCE_TRIM = "rebalance_trim"
+
+
 class Bar(BaseModel):
-    """One unadjusted daily OHLCV bar for one symbol and one NYSE session.
+    """One daily OHLCV bar for one symbol and one NYSE session.
 
     Strict mode: prices must already be ``Decimal`` and the session a ``date``; floats are rejected.
     """
@@ -61,3 +97,12 @@ class Bar(BaseModel):
         if self.low > min(self.open, self.close):
             raise ValueError("low must be <= open and close")
         return self
+
+
+class RatePoint(BaseModel):
+    """Annualised risk-free cash rate (as a decimal fraction, e.g. ``0.0435`` for 4.35%)."""
+
+    model_config = ConfigDict(frozen=True, strict=True, extra="forbid")
+
+    session: date
+    annual_rate: Decimal = Field(ge=0, le=1)

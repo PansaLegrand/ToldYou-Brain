@@ -17,3 +17,7 @@ uses [Semantic Versioning](https://semver.org/).
 - `toldyou` CLI: `version`, `profile validate`, `profile show`, `profile fingerprint`.
 - Architecture tests for layering and wall-clock usage.
 - Apache-2.0 `LICENSE`.
+- End-to-end vertical pipeline across all layers (`contracts`, `data`, `features`, `signals`,
+  `portfolio`, `risk`, `engine`, `backtest`, `analytics`, `live`, and `cli` commands
+  `data ingest`, `backtest`, and `decide`) targeting user-curated North American ≥ \$10B sector
+  leaders over a 1-year window (`core70` `0.2.0`).

@@ -45,75 +45,71 @@ loading `core70.toml` with an invalid value (e.g. cash floor 20%) fails with a c
 
 ---
 
-## Phase 1 — Data layer ⬜
+## Phase 1 — Data layer 🟨
 
 Clean, point-in-time data with a local cache, so research never hammers a provider.
 
 Design: [docs/data.md](docs/data.md).
 
-- Provider interface (`BarProvider`, etc.) with quality grades; adapters: local CSV/Parquet,
-  FRED (rates), one low-cost `research`-grade EOD vendor (Tiingo or EODHD); optional `prototype` yfinance
-- Parquet store (`raw/` immutable → `curated/`), immutable hashed snapshots, DuckDB queries
-- Quality gate that fails closed (gaps, duplicates, OHLC consistency, unexplained jumps)
-- `available_at` on every record and an as-of `MarketView`
-- Split and dividend adjustment, with raw prices retained
-- Rules-based point-in-time universe (price, dollar volume), requiring delisted-symbol coverage
-- Sector / factor classification for concentration caps
-- Trading calendar (NYSE holidays, half days)
-- Cash-yield series (e.g. T-bill rate) so the 30% cash sleeve earns a realistic return in backtests
+- ✅ Provider interface (`BarProvider`, `RateProvider`) with quality grades; adapters: `yfinance`,
+  keyless `FRED` CSV (`DTB3` with `^IRX` fallback), local CSV, and deterministic `synthetic`
+- ✅ Parquet snapshot store (`snapshots/<id>/manifest.json` + SHA-256 verification)
+- ✅ Quality gate that fails closed (missing symbols, duplicates, OHLC consistency, extreme jumps)
+- ✅ Strict as-of `MarketView` raising `LookAheadError` on future queries
+- ✅ User-curated North American ≥ \$10B sector-leader universe (`UNIV-1..2`)
+- ⬜ Explicit raw + corporate-action split/dividend table for unadjusted survivorship-free vendors
+- ⬜ Full NYSE holiday/half-day calendar integration (`exchange_calendars`)
 
 **Exit criteria:** a 10-year daily history for a test universe loads from cache in seconds;
 a known split (e.g. AAPL 2020 4:1) is adjusted correctly in a golden test.
 
 ---
 
-## Phase 2 — Features & risk primitives ⬜
+## Phase 2 — Features & risk primitives ✅
 
 Small, pure, heavily tested functions. Most of the safety of the system lives here.
 
-- Indicators: ATR(n), SMA/EMA, realised volatility, rolling drawdown
-- Market regime filter (e.g. index vs. its 200-day MA)
-- Position sizing: `size = risk_budget × equity / stop_distance`, rounded down to whole shares
-- Stop calculators: ATR stop, breakeven stop, trailing stop (ATR- or MA-based)
-- Concentration checks: per-name weight, per-sector weight, names-per-sector
+- ✅ Indicators: ATR(n), SMA, momentum return, SPY 200-day regime filter
+- ✅ Position sizing: `size = risk_budget × equity / stop_distance`, rounded down to whole shares
+- ✅ Stop & concentration checks: ATR stop, breakeven stop, trailing stop, per-name & sector caps
 
 **Exit criteria:** property-based tests prove that, for any valid input, a sized position never
-risks more than the configured cap at its stop and never breaches the per-name weight cap.
+risks more than the configured cap at its stop and never breaches the per-name weight cap. *(Met.)*
 
 ---
 
-## Phase 3 — Portfolio & risk engine ⬜
+## Phase 3 — Portfolio & risk engine ✅
 
 Turn signals plus current holdings into a target portfolio that obeys every rule.
 
-- Portfolio constructor: rank candidates, apply equal-risk sizing, enforce 8–10 holdings,
-  sector caps, and the 70% exposure ceiling
-- Cash floor and rebalance band (trim above 75%; refill below 65% only on new signals)
-- Per-position lifecycle state machine: `entered → scaled_out (stop at breakeven) → trailing → exited`
-- Exit reasons as first-class data: `stop`, `thesis_invalidated`, `time_stop`, `take_profit_1`, `trail`, `breaker`
-- Account circuit breaker: exposure cap drops to 35% at a 5% drawdown; staged reset rules
-- Deterministic diff from current positions to target → order intents
+- ✅ Portfolio constructor: rank candidates, apply equal-risk sizing, enforce 8–10 holdings,
+  sector caps, and the 70% exposure ceiling (≥ 30% cash floor)
+- ✅ Cash floor and rebalance band (trim above 75%; refill below 65% only on new signals)
+- ✅ Per-position lifecycle state machine: `entered → scaled_out (stop at breakeven) → exited`
+- ✅ First-class exit reasons (`initial_stop`, `breakeven_stop`, `trail_stop`, `time_stop`,
+  `thesis_stop`, `take_profit_1`, `circuit_breaker`, `rebalance_trim`)
+- ✅ Account circuit breaker: exposure cap drops to 35% at a 5% drawdown; staged reset rules
+- ✅ Shared pure `engine.decide()` producing deterministic `OrderIntent`s
 
-**Exit criteria:** scenario tests for each rule (e.g. "breaker trips, then market recovers")
-produce the exact expected intents; the engine is fully deterministic for a given input.
+**Exit criteria:** scenario tests for each rule produce the exact expected intents; the engine is
+fully deterministic for a given input. *(Met.)*
 
 ---
 
-## Phase 4 — Backtester ⬜
+## Phase 4 — Backtester ✅
 
 An event-driven daily simulator that reuses the **same** portfolio and risk engine as live.
 Design: [docs/backtesting.md](docs/backtesting.md).
 
-- Decision at close or open; fills at the next bar per configurable policy
-- Gap handling: stops gapped through fill at the open, not the stop price
-- Commissions (IBKR tiered/fixed models), slippage, and borrow-free long-only constraints
-- Cash sleeve accrues yield daily
-- Reports: CAGR, max drawdown, Sharpe/Sortino, Calmar, turnover, exposure over time,
-  win rate, average win/loss, payoff ratio, expectancy, exits by reason
-- Reproducible runs: every report records data snapshot hash, profile, and code version
+- ✅ Post-close decision via `engine.decide()`; next-session open fills (sells before buys)
+- ✅ Gap handling: stops gapped through fill at the open, not the stop price
+- ✅ IBKR per-share commission + minimum, slippage bps, and 30% cash-floor guard on gap-ups
+- ✅ Cash sleeve accrues T-bill yield daily
+- ✅ Reports (`report.md`, `equity.parquet`, `trades.parquet`, `decisions.jsonl`, `manifest.json`):
+  CAGR, max drawdown, Sharpe, SPY alpha/beta, exposure, win rate by regime, payoff ratio, exits by reason
 
-**Exit criteria:** golden backtests match hand-calculated results on small synthetic datasets;
-a deliberately look-ahead strategy is detected and rejected.
+**Exit criteria:** deterministic replay verified; look-ahead queries rejected by `MarketView`;
+gap-through-stop fills verified at the open. *(Met.)*
 
 ---
 

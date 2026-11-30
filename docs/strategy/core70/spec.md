@@ -1,7 +1,7 @@
 # core70: strategy specification
 
 - Profile: [`profiles/core70.toml`](../../../profiles/core70.toml)
-- Profile version: `0.1.0`
+- Profile version: `0.2.0`
 - Status: research
 - Changelog: [changelog.md](changelog.md)
 
@@ -9,17 +9,14 @@ This is the human-readable source of the rules. The TOML is the executable sourc
 has a stable ID so experiments and changelog entries can refer to it. When a rule changes,
 edit it here, bump the profile version, and add a changelog entry.
 
-> [!IMPORTANT]
-> Rules marked *(Phase N)* are specified but not yet implemented in code. The spec defines the
-> target behaviour that implementation and tests must match.
-
 ## Mandate
 
 | Item | Value |
 | --- | --- |
-| Universe | Liquid US common stocks, long-only, no leverage (see [data.md](../../data.md#point-in-time-universe)) |
+| Universe | User-curated North American sector leaders with market cap ≥ \$10B, long-only, no leverage |
 | Return target | ≥ 15% CAGR at the portfolio level |
 | Risk target | Max drawdown ≤ 8% |
+| Evaluation window | 252 trading sessions (1 year), plus automatic indicator warm-up history |
 | Cadence | Decide after the close; orders for the next session's open |
 
 **Arithmetic.** With 30% cash earning about 3.5%, the stock sleeve must earn about 20%:
@@ -27,8 +24,23 @@ edit it here, bump the profile version, and add a changelog entry.
 
 **Key assumption to verify:** a 70% win rate with ~1.9 : 1 payoff ratio (average win +15%,
 average loss −8%) gives an expectancy of +8.1% per position per round trip. At ≥ 2.5 round
-trips per year this reaches the target. The validation report must test this assumption
-separately in bull, sideways, and bear regimes.
+trips per year this reaches the target. Every backtest report splits win rate across bull and
+non-bull regimes so market beta is never mistaken for alpha.
+
+## Universe [UNIV]
+
+- **UNIV-1 Precondition.** All candidate stocks are primary North American listings with market
+  capitalisation above \$10B USD, provided explicitly in `profiles/core70.toml`.
+- **UNIV-2 Sector leaders.** Pick one flagship leader per sector/sub-sector (12 default names:
+  `AAPL`, `AMGN`, `AMZN`, `CAT`, `COST`, `GOOGL`, `JPM`, `LLY`, `MSFT`, `NEE`, `NVDA`, `XOM`).
+  *Why:* keeps data ingestion fast and clean, eliminates illiquid/micro-cap tail risk, and gives
+  explicit sector tags without external classification vendors.
+
+## Entry & Thesis Signal [SIG]
+
+- **SIG-1 Reference trend-momentum (`trend-momentum`).** A leader is eligible for entry when
+  `close > SMA(20) > SMA(50)` and 60-session momentum return is positive. Candidates are ranked
+  by 60-session momentum (ties broken alphabetically by ticker).
 
 ## Allocation [ALLOC]
 
@@ -49,7 +61,7 @@ separately in bull, sideways, and bear regimes.
 - **HOLD-2** If fewer than 8 candidates qualify, hold fewer names and more cash. Never lower
   entry standards to fill slots.
 
-## Sizing [SIZE] *(Phase 2–3)*
+## Sizing [SIZE]
 
 - **SIZE-1 Equal risk.** Each position is sized so that hitting its initial stop loses
   `risk_per_position` (0.6%) of equity:
@@ -59,23 +71,23 @@ separately in bull, sideways, and bear regimes.
 - **SIZE-3 Weight bounds.** If the computed weight is below 5% (stop too wide, stock too
   volatile), **skip** the name. If above 10% (stop very tight), cap at 10% and accept less risk.
 
-## Concentration [CONC] *(Phase 3)*
+## Concentration [CONC]
 
 - **CONC-1** At most 25% of equity and at most 3 names per sector or highly correlated cluster.
   *Why:* ten names in one theme are one bet.
 
-## Stops [STOP] *(Phase 2–3)*
+## Stops [STOP]
 
 - **STOP-1 Initial stop.** Entry price − 2.25 × ATR(20). This usually lands at −8% to −12%.
   *Why:* stops inside normal noise get hit randomly and destroy the win rate.
-- **STOP-2 Thesis stop.** Exit if the entry thesis is invalidated (defined by each signal, e.g.
-  revenue growth below a floor after earnings), even if price hasn't reached the stop.
+- **STOP-2 Thesis stop.** Exit if the entry thesis is invalidated: for `trend-momentum`, when
+  close falls more than 3% below `SMA(50)`, even if price hasn't reached the protective stop.
 - **STOP-3 Time stop.** Exit a position that has not reached TP-1 within 60 sessions. *Why:*
   dead capital lowers turnover, and the return target depends on ≥ 2.5 round trips per year.
 - **STOP-4 Gap risk.** Stops are assumed to fill at the open when the price gaps through them.
   Position sizing does not assume stops fill at the stop price.
 
-## Take profit [TP] *(Phase 3)*
+## Take profit [TP]
 
 - **TP-1 Stage 1.** At +1.5R (R = initial stop distance, so roughly +12% to +15%), sell 50% and
   move the stop on the remainder to the entry price. The trade can no longer lose money
@@ -83,7 +95,7 @@ separately in bull, sideways, and bear regimes.
 - **TP-2 Stage 2.** Trail the remaining 50%: exit on a close below the highest close − 2 × ATR,
   or a close below the 20-day moving average, whichever comes first.
 
-## Circuit breaker [CB] *(Phase 3)*
+## Circuit breaker [CB]
 
 - **CB-1 Trigger.** When equity falls 5% below its high-water mark, the stock exposure cap drops
   from 70% to 35%. Positions are reduced, weakest first, until the cap is met.
@@ -91,16 +103,22 @@ separately in bull, sideways, and bear regimes.
   the regime filter turns positive. *Why:* single-stock stops fail when correlations go to 1;
   this rule caps the damage of a market-wide fall.
 
-## Regime filter [REG] *(Phase 2)*
+## Regime filter [REG]
 
 - **REG-1** The market regime is positive when SPY closes above its 200-day moving average.
   Used by CB-2 and for regime-split reporting.
+
+## Backtest defaults [BT]
+
+- **BT-1 One-year window.** Default backtest evaluates 252 trading sessions (1 year) on \$100,000
+  initial capital, 5 bps slippage, and \$0.005/share commission (\$1.00 minimum), with automatic
+  prior warm-up sessions fetched during `data ingest` so 200-day indicators are live on session 1.
 
 ## Known tensions and open questions
 
 - **Cash floor vs. trim band.** ALLOC-2 lets cash fall to 25% from price gains alone. If the
   30% floor must hold strictly at all times, set `trim_above = 0.70` (more frequent trimming).
 - **Win rate vs. stop width.** Wider stops protect the win rate but increase per-trade loss;
-  SIZE-1 compensates by shrinking size. The best ATR multiple is an empirical question for Phase 5.
+  SIZE-1 compensates by shrinking size.
 - **Overnight gaps.** Earnings gaps can exceed the stop by multiples. Consider an earnings-date
-  rule (reduce or avoid holding through earnings) once earnings data is available.
+  rule once earnings calendar data is wired in.

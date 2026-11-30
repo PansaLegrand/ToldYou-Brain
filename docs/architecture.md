@@ -64,16 +64,16 @@ must be listed here and in `tests/architecture/test_layers.py`; an unlisted pack
 | --- | --- | --- | --- |
 | 0 | `core` | Domain types, Decimal money helpers, symbols, errors | Exists |
 | 1 | `config` | Strategy profile schema, loading, fingerprinting | Exists |
-| 1 | `contracts` | Order intent and account snapshot schemas (the executor interface) | Phase 3 |
-| 1 | `data` | Providers, Parquet store, snapshots, calendars, universe | Phase 1 |
-| 2 | `features` | Indicators: ATR, moving averages, volatility, regime | Phase 2 |
-| 3 | `signals` | Strategy interface and reference strategies | Phase 5 |
-| 4 | `portfolio` | Sizing, concentration limits, target construction | Phase 3 |
-| 5 | `risk` | Stops, take-profit lifecycle, circuit breakers | Phase 3 |
-| 6 | `engine` | `decide()`: composes signals, portfolio, risk | Phase 3 |
-| 7 | `backtest` | Event-driven daily simulator around `engine` | Phase 4 |
-| 7 | `live` | Scheduled runner around `engine`; publishes intents | Phase 6 |
-| 7 | `analytics` | Performance metrics, attribution, reports | Phase 4 |
+| 1 | `contracts` | Order intent, account snapshot, and backtest schemas | Exists |
+| 1 | `data` | Providers, quality gate, Parquet snapshots, as-of `MarketView` | Exists |
+| 2 | `features` | Indicators: ATR, moving averages, momentum, regime | Exists |
+| 3 | `signals` | Strategy interface and `trend-momentum` reference strategy | Exists |
+| 4 | `portfolio` | Equal-risk sizing, concentration limits, candidate selection | Exists |
+| 5 | `risk` | Stops, staged take-profit lifecycle, circuit breakers | Exists |
+| 6 | `engine` | `decide()`: pure decision path shared by backtest and live | Exists |
+| 7 | `backtest` | Event-driven daily simulator around `engine` | Exists |
+| 7 | `live` | Single-session runner around `engine`; reconciles and writes intents | Exists |
+| 7 | `analytics` | Performance metrics, SPY attribution, regime splits, reports | Exists |
 | 8 | `cli` | `toldyou` command-line entry point | Exists |
 
 ```mermaid
