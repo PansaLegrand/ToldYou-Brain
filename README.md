@@ -209,7 +209,7 @@ toldyou-brain/
 
 | Question | Answer | Details |
 | --- | --- | --- |
-| How do Brain and Executor talk? | Separate repos; versioned JSON / HTTP Decision API (`OrderIntent` out, `AccountSnapshot` in) | [ADR-0001](docs/adr/0001-brain-executor-split.md), [ADR-0008](docs/adr/0008-brain-executor-http-api.md) |
+| How do Brain and Executor talk? | Separate repos (`ToldYou-Brain` + `ToldYou-Broker`); HTTP Decision API `v0.2` | [decision-api.md](docs/decision-api.md), [ADR-0001](docs/adr/0001-brain-executor-split.md), [ADR-0008](docs/adr/0008-brain-executor-http-api.md) |
 | Do we need a database? | No server. Parquet + DuckDB/polars, immutable SHA-256 snapshots & aliases | [data.md](docs/data.md#1-do-we-need-a-database), [ADR-0002](docs/adr/0002-file-based-storage.md) |
 | Where does data come from? | Tiered providers (`yfinance`, `FRED`, `SEC EDGAR` XBRL); survivorship-free vendor before live | [data.md](docs/data.md#4-where-to-fetch-data), [ADR-0003](docs/adr/0003-data-providers.md) |
 | How do we backtest? | Own daily event loop sharing the live `decide()`; raw fills + point-in-time adjustments | [backtesting.md](docs/backtesting.md), [ADR-0004](docs/adr/0004-own-event-driven-backtester.md) |

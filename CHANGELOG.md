@@ -40,3 +40,5 @@ uses [Semantic Versioning](https://semver.org/).
   `fundamentals.parquet`, `MarketView.ttm_eps()`, `MarketView.pe_ratio()` keyed strictly by
   `available_at <= as_of` with post-filing split invariance) and cross-sectional sector value
   strategy `lowest-pe-sector` (`value8-pe` `0.1.0`, `value8-pe-trend` `0.1.0`).
+- Phase 6 HTTP Decision API & `ToldYou-Broker` integration blueprint (`docs/decision-api.md` and
+  expanded `ROADMAP.md` Phase 6 sub-milestones `6.1–6.4`).

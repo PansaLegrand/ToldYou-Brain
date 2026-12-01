@@ -11,6 +11,7 @@ checked by tests. If the docs and the code disagree, that is a bug.
 | [data.md](data.md) | Do we need a database? Where data comes from; storage; quality gate |
 | [backtesting.md](backtesting.md) | How the simulator works; fill/cost assumptions; validation protocol |
 | [reproducibility.md](reproducibility.md) | How runs stay reproducible; how the live job runs reliably |
+| [decision-api.md](decision-api.md) | Phase 6 HTTP Decision API (`v0.2`) and `ToldYou-Broker` integration spec |
 | [strategy/](strategy/README.md) | How strategy profiles are versioned and changed |
 | [strategy/core70/spec.md](strategy/core70/spec.md) | The current `core70` rules and the reasoning behind each |
 | [strategy/core70-wise/spec.md](strategy/core70-wise/spec.md) | PnL-cushion-scaled 3-tranche bull-runner sell strategy (`core70-wise`) |
