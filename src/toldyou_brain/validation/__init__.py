@@ -2,6 +2,7 @@
 
 import json
 from collections.abc import Sequence
+from datetime import date
 from decimal import Decimal
 from pathlib import Path
 
@@ -213,6 +214,8 @@ def run_validation(
     profile: Profile,
     data_dir: Path,
     evaluation_sessions: int | None = None,
+    start_session: date | None = None,
+    end_session: date | None = None,
     oos_fraction: Decimal = Decimal("0.30"),
     folds: int = 4,
     mc_paths: int = 2_000,
@@ -221,15 +224,22 @@ def run_validation(
     """Execute full IS/OOS, walk-forward, ±20% sensitivity, and Monte Carlo validation."""
     history = MarketHistory(snapshot.bars, snapshot.rates, snapshot.corporate_actions)
     all_sessions = history.sessions
-    eval_len = evaluation_sessions or profile.backtest.evaluation_sessions
-    if len(all_sessions) < eval_len or eval_len < 20:
-        raise DataQualityError(
-            f"snapshot has {len(all_sessions)} sessions; need at least {max(20, eval_len)}"
-        )
     if folds < 2:
         raise ValueError("folds must be >= 2")
 
-    window = all_sessions[-eval_len:]
+    if start_session is not None or end_session is not None:
+        lo = start_session or all_sessions[0]
+        hi = end_session or all_sessions[-1]
+        window = tuple(s for s in all_sessions if lo <= s <= hi)
+        if len(window) < 20:
+            raise DataQualityError(f"need at least 20 sessions between {lo} and {hi}")
+    else:
+        eval_len = evaluation_sessions or profile.backtest.evaluation_sessions
+        if len(all_sessions) < eval_len or eval_len < 20:
+            raise DataQualityError(
+                f"snapshot has {len(all_sessions)} sessions; need at least {max(20, eval_len)}"
+            )
+        window = all_sessions[-eval_len:]
     prof_fp = fingerprint(profile)
     short_fp = prof_fp.removeprefix("sha256:")[:10]
     val_id = (

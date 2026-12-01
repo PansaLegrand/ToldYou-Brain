@@ -68,14 +68,37 @@ def test_end_to_end_cli_ingest_backtest_compare_decide(
             "2026-11-29",
             "--sessions",
             "60",
+            "--alias",
+            "synth-bench",
             "--data-dir",
             data_dir,
         ]
     )
     assert rc_ing == 0
-    assert "OK   snapshot=snap-" in capsys.readouterr().out
+    assert "alias=synth-bench" in capsys.readouterr().out
 
-    rc_bt = main(["backtest", "--profile", CORE70, "--sessions", "60", "--data-dir", data_dir])
+    assert main(["data", "list", "--data-dir", data_dir]) == 0
+    ls_out = capsys.readouterr().out
+    assert "`synth-bench`" in ls_out
+
+    assert main(["data", "alias", "synth-copy", "synth-bench", "--data-dir", data_dir]) == 0
+    capsys.readouterr()
+
+    rc_bt = main(
+        [
+            "backtest",
+            "--profile",
+            CORE70,
+            "--snapshot",
+            "synth-copy",
+            "--start",
+            "2026-09-01",
+            "--end",
+            "2026-11-27",
+            "--data-dir",
+            data_dir,
+        ]
+    )
     assert rc_bt == 0
     assert "# Backtest Report: `core70`" in capsys.readouterr().out
 
@@ -116,4 +139,10 @@ def test_cli_pipeline_error_paths(tmp_path: Path, capsys: pytest.CaptureFixture[
     assert "FAIL" in capsys.readouterr().err
 
     assert main(["decide", "--profile", CORE70, "--data-dir", empty_dir]) == 1
+    assert "FAIL" in capsys.readouterr().err
+
+    assert main(["data", "list", "--data-dir", empty_dir]) == 0
+    assert "No snapshots" in capsys.readouterr().out
+
+    assert main(["data", "alias", "latest", "snap-123", "--data-dir", empty_dir]) == 1
     assert "FAIL" in capsys.readouterr().err

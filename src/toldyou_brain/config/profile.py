@@ -228,6 +228,7 @@ class CushionRunnerTakeProfit(_Section):
     catastrophe_buffer_pct: Fraction
     max_single_position_weight: Fraction
     trim_laggards_first: bool
+    bear_regime_exposure_cap: NonNegativeDecimal = Field(le=1)
 
     @property
     def max_ma_period(self) -> int:
@@ -334,4 +335,9 @@ class Profile(_Section):
             )
         if len(self.universe.leaders) < self.holdings.min_positions:
             raise ValueError("universe.leaders must contain at least holdings.min_positions names")
+        if (
+            isinstance(self.take_profit, CushionRunnerTakeProfit)
+            and self.take_profit.bear_regime_exposure_cap > target
+        ):
+            raise ValueError("bear_regime_exposure_cap must be <= target_stock_exposure")
         return self

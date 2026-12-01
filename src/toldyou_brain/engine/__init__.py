@@ -216,6 +216,12 @@ def decide(
         if sized is not None:
             sized_candidates.append(sized)
 
+    entry_exposure_cap = (
+        min(breaker.exposure_cap, tp_cfg.bear_regime_exposure_cap)
+        if (not regime_bullish and isinstance(tp_cfg, CushionRunnerTakeProfit))
+        else breaker.exposure_cap
+    )
+
     entries = select_entries(
         candidates=sized_candidates,
         assessments=assessments,
@@ -223,7 +229,7 @@ def decide(
         mark_prices=mark_prices,
         equity=total_equity,
         cash_available=projected_cash,
-        exposure_cap=breaker.exposure_cap,
+        exposure_cap=entry_exposure_cap,
         breaker_active=breaker.breaker_active,
         allocation=profile.allocation,
         holdings=profile.holdings,

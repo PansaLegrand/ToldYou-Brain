@@ -3,9 +3,9 @@
 
 [profile]
 name = "core70-wise"
-version = "0.1.0"
+version = "0.2.0"
 status = "research"
-description = "Core70 with PnL-cushion-scaled 3-tranche exits, dual-layer overnight protection, and laggard-first trim."
+description = "Core70 with PnL-cushion 3-tranche exits, bear-regime throttle, overnight protection, and laggard-first trim."
 
 [universe]
 region = "north-america"
@@ -87,6 +87,7 @@ profit_lock_floor_ratio = 0.45
 catastrophe_buffer_pct = 0.06
 max_single_position_weight = 0.15
 trim_laggards_first = true
+bear_regime_exposure_cap = 0.20
 
 [circuit_breaker]
 drawdown_trigger = 0.05

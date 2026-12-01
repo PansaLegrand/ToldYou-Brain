@@ -1,7 +1,7 @@
 # core70-wise: strategy specification
 
 - Profile: [`profiles/core70-wise.toml`](../../../profiles/core70-wise.toml)
-- Profile version: `0.1.0`
+- Profile version: `0.2.0`
 - Status: research
 - Changelog: [changelog.md](changelog.md)
 
@@ -29,3 +29,7 @@ Policy (`policy = "cushion-runner"`)**.
      skim excess back to 12% into cash.
    - **Laggard-first trim (`trim_laggards_first = true`):** When total stock exposure drifts above
      75%, trim weakest-PnL laggards back to 70% instead of cutting the strongest bull-market winners.
+   - **Bear-regime new-entry throttle (`bear_regime_exposure_cap = 0.20`):** Whenever `SPY` closes
+     at or below `SMA(200)` (`regime_bullish == false`), new entries may not push total stock
+     exposure above **20%** (keeping ≥ 80% in T-bills while still allowing 2–3 rare counter-trend or
+     early-turnaround leaders).

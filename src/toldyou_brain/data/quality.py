@@ -16,7 +16,7 @@ class QualitySummary(BaseModel):
 
     symbol_count: int
     total_bars: int
-    corporate_actions: int
+    corporate_actions: int = 0
     rate_points: int
     first_session: date
     last_session: date

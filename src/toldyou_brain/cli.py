@@ -28,14 +28,20 @@ from toldyou_brain.data import (
     SyntheticBarProvider,
     SyntheticRateProvider,
     YFinanceBarProvider,
+    list_snapshots,
     load_snapshot,
     nyse_sessions,
     resolve_data_dir,
+    set_snapshot_alias,
     validate_dataset,
     write_snapshot,
 )
 from toldyou_brain.live import run_live_session
 from toldyou_brain.validation import render_validation_markdown, run_validation
+
+
+def _parse_opt_date(raw: str | None) -> date | None:
+    return date.fromisoformat(raw) if raw is not None else None
 
 
 def _cmd_version(_: argparse.Namespace) -> int:
@@ -137,15 +143,54 @@ def _cmd_data_ingest(args: argparse.Namespace) -> int:
             grades=[bar_provider.quality_grade, rate_provider.quality_grade],
             corporate_actions=actions,
         )
-    except ToldYouError as exc:
+        if args.alias:
+            set_snapshot_alias(data_dir, args.alias, manifest.snapshot_id)
+    except (ToldYouError, ValueError) as exc:
         print(f"FAIL {exc}", file=sys.stderr)
         return 1
 
+    alias_note = f" alias={args.alias}" if args.alias else ""
     print(
-        f"OK   snapshot={manifest.snapshot_id} grade={manifest.quality_grade.value} "
+        f"OK   snapshot={manifest.snapshot_id}{alias_note} grade={manifest.quality_grade.value} "
         f"symbols={summary.symbol_count} bars={summary.total_bars} "
         f"actions={summary.corporate_actions} range={summary.first_session}..{summary.last_session}"
     )
+    return 0
+
+
+def _cmd_data_list(args: argparse.Namespace) -> int:
+    data_dir = resolve_data_dir(args.data_dir)
+    entries = list_snapshots(data_dir)
+    if not entries:
+        print(f"No snapshots stored in {data_dir / 'snapshots'}")
+        return 0
+    print(
+        "| Snapshot ID | Aliases | Range | Symbols | Bars | Actions | Grade | Providers |\n"
+        "| --- | --- | --- | --- | --- | --- | --- | --- |"
+    )
+    for manifest, aliases, is_latest in entries:
+        tags = list(aliases)
+        if is_latest:
+            tags.append("latest")
+        tag_str = ", ".join(f"`{t}`" for t in tags) if tags else "—"
+        s = manifest.summary
+        prov_str = ", ".join(manifest.providers)
+        print(
+            f"| `{manifest.snapshot_id}` | {tag_str} | {s.first_session}..{s.last_session} | "
+            f"{s.symbol_count} | {s.total_bars} | {s.corporate_actions} | "
+            f"`{manifest.quality_grade.value}` | {prov_str} |"
+        )
+    return 0
+
+
+def _cmd_data_alias(args: argparse.Namespace) -> int:
+    try:
+        data_dir = resolve_data_dir(args.data_dir)
+        resolved = set_snapshot_alias(data_dir, args.alias, args.snapshot)
+    except ToldYouError as exc:
+        print(f"FAIL {exc}", file=sys.stderr)
+        return 1
+    print(f"OK   alias {args.alias!r} -> {resolved}")
     return 0
 
 
@@ -159,10 +204,12 @@ def _cmd_backtest(args: argparse.Namespace) -> int:
             profile=profile,
             data_dir=data_dir,
             evaluation_sessions=args.sessions,
+            start_session=_parse_opt_date(args.start),
+            end_session=_parse_opt_date(args.end),
         )
         summary = summarize_backtest(result)
         report = render_markdown_report(result, summary)
-    except ToldYouError as exc:
+    except (ToldYouError, ValueError) as exc:
         print(f"FAIL {exc}", file=sys.stderr)
         return 1
 
@@ -176,6 +223,8 @@ def _cmd_compare(args: argparse.Namespace) -> int:
         profiles = [load_profile(p) for p in args.profiles]
         data_dir = resolve_data_dir(args.data_dir)
         snapshot = load_snapshot(data_dir, snapshot_id=args.snapshot)
+        start_dt = _parse_opt_date(args.start)
+        end_dt = _parse_opt_date(args.end)
         rows: list[tuple[BacktestResult, BacktestSummary]] = []
         for profile in profiles:
             res = run_backtest(
@@ -183,11 +232,13 @@ def _cmd_compare(args: argparse.Namespace) -> int:
                 profile=profile,
                 data_dir=data_dir,
                 evaluation_sessions=args.sessions,
+                start_session=start_dt,
+                end_session=end_dt,
             )
             summ = summarize_backtest(res)
             render_markdown_report(res, summ)
             rows.append((res, summ))
-    except ToldYouError as exc:
+    except (ToldYouError, ValueError) as exc:
         print(f"FAIL {exc}", file=sys.stderr)
         return 1
 
@@ -205,6 +256,8 @@ def _cmd_validate(args: argparse.Namespace) -> int:
             profile=profile,
             data_dir=data_dir,
             evaluation_sessions=args.sessions,
+            start_session=_parse_opt_date(args.start),
+            end_session=_parse_opt_date(args.end),
             folds=args.folds,
             mc_paths=args.mc_paths,
             seed=args.seed,
@@ -270,8 +323,9 @@ def build_parser() -> argparse.ArgumentParser:
     fp.add_argument("path", type=Path)
     fp.set_defaults(handler=_cmd_profile_fingerprint)
 
-    data = commands.add_parser("data", help="ingest and snapshot market data")
+    data = commands.add_parser("data", help="ingest, list, and alias market data snapshots")
     data_commands = data.add_subparsers(dest="data_command", required=True)
+
     ingest = data_commands.add_parser("ingest", help="fetch bars + rates and freeze a snapshot")
     ingest.add_argument("--profile", required=True, nargs="+", type=Path)
     ingest.add_argument(
@@ -283,20 +337,35 @@ def build_parser() -> argparse.ArgumentParser:
     ingest.add_argument("--csv-dir", type=Path, default=None)
     ingest.add_argument("--end", type=str, default=None, help="end session YYYY-MM-DD")
     ingest.add_argument("--sessions", type=int, default=None, help="override evaluation sessions")
+    ingest.add_argument("--alias", type=str, default=None, help="assign reusable alias to snapshot")
     ingest.add_argument("--data-dir", type=Path, default=None)
     ingest.set_defaults(handler=_cmd_data_ingest)
 
+    ls_cmd = data_commands.add_parser("list", help="list stored snapshots and aliases")
+    ls_cmd.add_argument("--data-dir", type=Path, default=None)
+    ls_cmd.set_defaults(handler=_cmd_data_list)
+
+    alias_cmd = data_commands.add_parser("alias", help="bind a human-readable alias to a snapshot")
+    alias_cmd.add_argument("alias", type=str)
+    alias_cmd.add_argument("snapshot", type=str, help="snapshot id or existing alias")
+    alias_cmd.add_argument("--data-dir", type=Path, default=None)
+    alias_cmd.set_defaults(handler=_cmd_data_alias)
+
     bt = commands.add_parser("backtest", help="run a daily event-driven backtest")
     bt.add_argument("--profile", required=True, type=Path)
-    bt.add_argument("--snapshot", type=str, default=None, help="snapshot id (default: latest)")
+    bt.add_argument("--snapshot", type=str, default=None, help="snapshot id or alias")
     bt.add_argument("--sessions", type=int, default=None, help="override evaluation sessions")
+    bt.add_argument("--start", type=str, default=None, help="window start YYYY-MM-DD")
+    bt.add_argument("--end", type=str, default=None, help="window end YYYY-MM-DD")
     bt.add_argument("--data-dir", type=Path, default=None)
     bt.set_defaults(handler=_cmd_backtest)
 
     cmp = commands.add_parser("compare", help="compare multiple profiles on the same snapshot")
     cmp.add_argument("profiles", nargs="+", type=Path)
-    cmp.add_argument("--snapshot", type=str, default=None, help="snapshot id (default: latest)")
+    cmp.add_argument("--snapshot", type=str, default=None, help="snapshot id or alias")
     cmp.add_argument("--sessions", type=int, default=None, help="override evaluation sessions")
+    cmp.add_argument("--start", type=str, default=None, help="window start YYYY-MM-DD")
+    cmp.add_argument("--end", type=str, default=None, help="window end YYYY-MM-DD")
     cmp.add_argument("--data-dir", type=Path, default=None)
     cmp.set_defaults(handler=_cmd_compare)
 
@@ -304,8 +373,10 @@ def build_parser() -> argparse.ArgumentParser:
         "validate", help="run IS/OOS, walk-forward, sensitivity, and Monte Carlo validation"
     )
     val.add_argument("--profile", required=True, type=Path)
-    val.add_argument("--snapshot", type=str, default=None, help="snapshot id (default: latest)")
+    val.add_argument("--snapshot", type=str, default=None, help="snapshot id or alias")
     val.add_argument("--sessions", type=int, default=None, help="override evaluation sessions")
+    val.add_argument("--start", type=str, default=None, help="window start YYYY-MM-DD")
+    val.add_argument("--end", type=str, default=None, help="window end YYYY-MM-DD")
     val.add_argument("--folds", type=int, default=4, help="walk-forward folds (default: 4)")
     val.add_argument("--mc-paths", type=int, default=2000, help="Monte Carlo paths (default: 2000)")
     val.add_argument("--seed", type=int, default=42, help="Monte Carlo RNG seed (default: 42)")
@@ -314,7 +385,7 @@ def build_parser() -> argparse.ArgumentParser:
 
     dec = commands.add_parser("decide", help="emit next-session order intents from latest snapshot")
     dec.add_argument("--profile", required=True, type=Path)
-    dec.add_argument("--snapshot", type=str, default=None, help="snapshot id (default: latest)")
+    dec.add_argument("--snapshot", type=str, default=None, help="snapshot id or alias")
     dec.add_argument("--account", type=Path, default=None, help="executor AccountSnapshot JSON")
     dec.add_argument("--data-dir", type=Path, default=None)
     dec.set_defaults(handler=_cmd_decide)

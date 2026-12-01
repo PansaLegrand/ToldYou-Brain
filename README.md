@@ -194,13 +194,14 @@ window:
 ```bash
 uv sync
 
-# 1. Ingest unadjusted bars + corporate actions + cash yields into a Parquet snapshot:
-uv run toldyou data ingest --profile profiles/*.toml --provider yfinance
+# 1. Ingest unadjusted bars + corporate actions + cash yields and tag with a reusable alias:
+uv run toldyou data ingest --profile profiles/*.toml --provider yfinance --sessions 1260 --alias us-leaders-2020-2026
+uv run toldyou data list
 
-# 2. Run a single profile, compare candidates, or run the anti-overfitting validation suite:
-uv run toldyou backtest --profile profiles/core70.toml
-uv run toldyou compare profiles/core70.toml profiles/core70-pullback.toml profiles/core70-rs.toml
-uv run toldyou validate --profile profiles/core70.toml
+# 2. Run a single profile, compare across bull/bear windows, or run 5-year statistical validation:
+uv run toldyou backtest --profile profiles/core70-wise.toml --snapshot us-leaders-2020-2026
+uv run toldyou compare profiles/core70.toml profiles/core70-wise.toml --snapshot us-leaders-2020-2026 --start 2023-01-03 --end 2024-12-31
+uv run toldyou validate --profile profiles/core70-wise.toml --snapshot us-leaders-2020-2026 --sessions 1260
 
 # 3. Emit next-NYSE-session OrderIntent JSON (ready for a separate executor):
 uv run toldyou decide --profile profiles/core70.toml

@@ -42,7 +42,7 @@ class SnapshotManifest(BaseModel):
     quality_grade: QualityGrade
     providers: tuple[str, ...]
     bars_sha256: str
-    corporate_actions_sha256: str
+    corporate_actions_sha256: str = ""
     rates_sha256: str
     summary: QualitySummary
 
@@ -168,34 +168,93 @@ def write_snapshot(
     return manifest
 
 
-def load_snapshot(data_dir: Path, snapshot_id: str | None = None) -> LoadedSnapshot:
-    """Load and hash-verify a snapshot (defaults to ``snapshots/latest``)."""
+def _aliases_path(data_dir: Path) -> Path:
+    return data_dir / "snapshots" / "aliases.json"
+
+
+def load_snapshot_aliases(data_dir: Path) -> dict[str, str]:
+    """Return ``alias -> snapshot_id`` mapping stored in ``snapshots/aliases.json``."""
+    path = _aliases_path(data_dir)
+    if not path.exists():
+        return {}
+    raw = json.loads(path.read_text(encoding="utf-8"))
+    if not isinstance(raw, dict):
+        return {}
+    return {str(k): str(v) for k, v in sorted(raw.items())}
+
+
+def set_snapshot_alias(data_dir: Path, alias: str, snapshot_ref: str) -> str:
+    """Bind ``alias`` to an existing snapshot (by ID or existing alias); returns resolved ID."""
+    cleaned = alias.strip()
+    if not cleaned or cleaned == "latest" or cleaned.startswith("snap-"):
+        raise DataQualityError(f"invalid alias name: {alias!r}")
+    resolved = resolve_snapshot_id(data_dir, snapshot_ref)
+    snap_dir = data_dir / "snapshots" / resolved
+    if not (snap_dir / "manifest.json").exists():
+        raise DataQualityError(f"snapshot does not exist: {resolved}")
+    aliases = load_snapshot_aliases(data_dir)
+    aliases[cleaned] = resolved
+    _aliases_path(data_dir).write_text(
+        json.dumps(dict(sorted(aliases.items())), indent=2) + "\n", encoding="utf-8"
+    )
+    return resolved
+
+
+def resolve_snapshot_id(data_dir: Path, snapshot_ref: str | None = None) -> str:
+    """Resolve ``None``/``'latest'``, a named alias, or a literal ``snap-...`` ID."""
     snapshots_root = data_dir / "snapshots"
-    if snapshot_id is None:
+    if snapshot_ref is None or snapshot_ref == "latest":
         latest_file = snapshots_root / "latest"
         if not latest_file.exists():
             raise DataQualityError(
                 f"no snapshots found in {snapshots_root}; run `toldyou data ingest` first"
             )
-        snapshot_id = latest_file.read_text(encoding="utf-8").strip()
+        return latest_file.read_text(encoding="utf-8").strip()
 
-    snap_dir = snapshots_root / snapshot_id
+    aliases = load_snapshot_aliases(data_dir)
+    return aliases.get(snapshot_ref, snapshot_ref)
+
+
+def list_snapshots(data_dir: Path) -> list[tuple[SnapshotManifest, tuple[str, ...], bool]]:
+    """Return ``(manifest, aliases, is_latest)`` for every valid snapshot in ``data_dir``."""
+    snapshots_root = data_dir / "snapshots"
+    if not snapshots_root.exists():
+        return []
+    latest_file = snapshots_root / "latest"
+    latest_id = latest_file.read_text(encoding="utf-8").strip() if latest_file.exists() else None
+    aliases = load_snapshot_aliases(data_dir)
+    reverse_aliases: dict[str, list[str]] = {}
+    for alias, sid in aliases.items():
+        reverse_aliases.setdefault(sid, []).append(alias)
+
+    entries: list[tuple[SnapshotManifest, tuple[str, ...], bool]] = []
+    for child in sorted(snapshots_root.iterdir()):
+        m_path = child / "manifest.json"
+        if child.is_dir() and m_path.exists():
+            manifest = SnapshotManifest.model_validate_json(m_path.read_text(encoding="utf-8"))
+            tags = tuple(sorted(reverse_aliases.get(manifest.snapshot_id, [])))
+            entries.append((manifest, tags, manifest.snapshot_id == latest_id))
+    return entries
+
+
+def load_snapshot(data_dir: Path, snapshot_id: str | None = None) -> LoadedSnapshot:
+    """Load and hash-verify a snapshot (by ID, named alias, or ``snapshots/latest``)."""
+    snapshots_root = data_dir / "snapshots"
+    resolved_id = resolve_snapshot_id(data_dir, snapshot_id)
+    snap_dir = snapshots_root / resolved_id
     manifest_path = snap_dir / "manifest.json"
     bars_path = snap_dir / "bars.parquet"
     actions_path = snap_dir / "corporate_actions.parquet"
     rates_path = snap_dir / "rates.parquet"
-    if (
-        not manifest_path.exists()
-        or not bars_path.exists()
-        or not actions_path.exists()
-        or not rates_path.exists()
-    ):
+    if not manifest_path.exists() or not bars_path.exists() or not rates_path.exists():
         raise DataQualityError(f"incomplete snapshot directory: {snap_dir}")
 
     manifest = SnapshotManifest.model_validate_json(manifest_path.read_text(encoding="utf-8"))
     if _sha256_file(bars_path) != manifest.bars_sha256:
         raise DataQualityError(f"{bars_path}: SHA-256 mismatch against manifest")
-    if _sha256_file(actions_path) != manifest.corporate_actions_sha256:
+    if manifest.corporate_actions_sha256 and (
+        not actions_path.exists() or _sha256_file(actions_path) != manifest.corporate_actions_sha256
+    ):
         raise DataQualityError(f"{actions_path}: SHA-256 mismatch against manifest")
     if _sha256_file(rates_path) != manifest.rates_sha256:
         raise DataQualityError(f"{rates_path}: SHA-256 mismatch against manifest")
@@ -212,14 +271,18 @@ def load_snapshot(data_dir: Path, snapshot_id: str | None = None) -> LoadedSnaps
         )
         for row in pl.read_parquet(bars_path).iter_rows(named=True)
     )
-    actions = tuple(
-        CorporateAction(
-            symbol=parse_symbol(row["symbol"]),
-            ex_date=date.fromisoformat(row["ex_date"]),
-            split_ratio=to_decimal(row["split_ratio"]),
-            cash_dividend=to_decimal(row["cash_dividend"]),
+    actions = (
+        tuple(
+            CorporateAction(
+                symbol=parse_symbol(row["symbol"]),
+                ex_date=date.fromisoformat(row["ex_date"]),
+                split_ratio=to_decimal(row["split_ratio"]),
+                cash_dividend=to_decimal(row["cash_dividend"]),
+            )
+            for row in pl.read_parquet(actions_path).iter_rows(named=True)
         )
-        for row in pl.read_parquet(actions_path).iter_rows(named=True)
+        if actions_path.exists()
+        else ()
     )
     rates = tuple(
         RatePoint(

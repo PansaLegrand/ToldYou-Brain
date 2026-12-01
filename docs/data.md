@@ -33,14 +33,34 @@ Market data is never committed; it is large and usually licensed.
 
 ```
 $TOLDYOU_DATA_DIR/
-├── raw/<provider>/<dataset>/ingested=YYYY-MM-DD/part-*.parquet   # exactly as received, immutable
-├── curated/
-│   ├── bars_daily/year=YYYY/part-*.parquet       # normalized, UNADJUSTED OHLCV
-│   ├── corporate_actions/part-*.parquet          # splits, dividends (ex/pay dates)
-│   ├── securities/part-*.parquet                 # security master: listing/delisting, sector
-│   └── rates/part-*.parquet                      # cash yield series (T-bill)
-├── snapshots/<snapshot_id>/manifest.json        # immutable view used by runs
-└── runs/<run_id>/                                # backtest and live run outputs
+├── raw/yfinance/<SYMBOL>_bars.parquet            # per-symbol unadjusted raw cache
+├── raw/yfinance/<SYMBOL>_actions.parquet         # per-symbol split & dividend cache
+├── snapshots/
+│   ├── aliases.json                              # human-readable aliases -> snapshot_id
+│   ├── latest                                    # pointer to default snapshot_id
+│   └── <snapshot_id>/
+│       ├── manifest.json                         # SHA-256 hashes, counts, quality grade
+│       ├── bars.parquet                          # immutable unadjusted OHLCV
+│       ├── corporate_actions.parquet             # splits & cash dividends
+│       └── rates.parquet                         # cash yield series (T-bill)
+└── runs/<run_id>/                                # backtest, validation, and live artefacts
+```
+
+### Reusing & inspecting stored snapshots
+
+Use human-readable aliases so experiments and stress tests can be re-run months later without
+re-downloading vendor data or memorising SHA-256 IDs:
+
+```bash
+# List all locally stored snapshots, date ranges, and aliases:
+uv run toldyou data list
+
+# Bind a memorable alias to a snapshot:
+uv run toldyou data alias us-leaders-2020-2026 snap-e9eb57a0abc48a07
+
+# Re-run any historical regime window offline against that exact frozen snapshot:
+uv run toldyou compare profiles/core70.toml profiles/core70-wise.toml \
+  --snapshot us-leaders-2020-2026 --start 2022-01-03 --end 2022-12-30
 ```
 
 Rules:
