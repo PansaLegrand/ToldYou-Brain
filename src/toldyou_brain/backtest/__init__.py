@@ -329,7 +329,7 @@ def run_backtest(
                 acc = parent_accs.get(pos.symbol)
                 if acc is not None:
                     acc.total_proceeds += proceeds
-                    if intent.reason is IntentReason.TAKE_PROFIT_1:
+                    if intent.reason in (IntentReason.TAKE_PROFIT_1, IntentReason.TAKE_PROFIT_2):
                         acc.scaled_out = True
 
                 rem = pos.quantity - qty

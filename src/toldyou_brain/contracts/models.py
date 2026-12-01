@@ -32,6 +32,7 @@ class IntentReason(StrEnum):
     TIME_STOP = ExitReason.TIME_STOP.value
     THESIS_STOP = ExitReason.THESIS_STOP.value
     TAKE_PROFIT_1 = ExitReason.TAKE_PROFIT_1.value
+    TAKE_PROFIT_2 = ExitReason.TAKE_PROFIT_2.value
     CIRCUIT_BREAKER = ExitReason.CIRCUIT_BREAKER.value
     REBALANCE_TRIM = ExitReason.REBALANCE_TRIM.value
 
@@ -41,6 +42,7 @@ class PositionStage(StrEnum):
 
     ENTERED = "entered"
     SCALED_OUT = "scaled_out"
+    RUNNER = "runner"
 
 
 class OrderIntent(BaseModel):

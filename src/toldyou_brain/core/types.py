@@ -65,6 +65,7 @@ class ExitReason(StrEnum):
     TIME_STOP = "time_stop"
     THESIS_STOP = "thesis_stop"
     TAKE_PROFIT_1 = "take_profit_1"
+    TAKE_PROFIT_2 = "take_profit_2"
     CIRCUIT_BREAKER = "circuit_breaker"
     REBALANCE_TRIM = "rebalance_trim"
 

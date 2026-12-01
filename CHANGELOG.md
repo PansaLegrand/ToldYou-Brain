@@ -30,3 +30,6 @@ uses [Semantic Versioning](https://semver.org/).
 - Parent round-trip trade accounting (`ParentTrade` net R-multiples, `TP-1` hit rate), Sortino,
   Calmar, annual portfolio turnover, and `toldyou validate` (70/30 IS/OOS split, sequential
   walk-forward folds, ±20% parameter-sensitivity sweep, and seeded Monte Carlo resampling).
+- Polymorphic `[take_profit]` union adding `policy = "cushion-runner"` (`core70-wise`): 3-tranche
+  PnL-cushion-scaled exits (`ENTERED → SCALED_OUT → RUNNER`), profit-retention floor, buffered
+  intraday catastrophe stops, 15% single-stock runaway cap, and laggard-first rebalancing.

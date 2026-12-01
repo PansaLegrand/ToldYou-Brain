@@ -5,6 +5,7 @@ from decimal import Decimal
 from pydantic import BaseModel, ConfigDict
 
 from toldyou_brain.config import Profile
+from toldyou_brain.config.profile import CushionRunnerTakeProfit
 from toldyou_brain.contracts import (
     AccountSnapshot,
     IntentReason,
@@ -87,17 +88,27 @@ def decide(
     surviving: list[PositionRecord] = []
     notes: list[str] = [breaker.note]
     seq = 1
+    tp_cfg = profile.take_profit
 
-    # 1. Per-position stops, thesis stops, Stage-1 scale-out, time stops, and Stage-2 trails.
+    # 1. Per-position stops, thesis stops, staged scale-outs, time stops, and trails.
     for pos in sorted(account.positions, key=lambda p: str(p.symbol)):
         latest_bar = view.latest_bar(pos.symbol)
         if latest_bar is None:
             surviving.append(pos)
             continue
         atr_bars = view.bars(pos.symbol, lookback=profile.stops.atr_period + 1)
-        trail_bars = view.bars(pos.symbol, lookback=profile.take_profit.trail_ma_period)
         atr_val = atr(atr_bars, profile.stops.atr_period)
-        trail_ma = sma(trail_bars, profile.take_profit.trail_ma_period)
+
+        if isinstance(tp_cfg, CushionRunnerTakeProfit):
+            swing_bars = view.bars(pos.symbol, lookback=tp_cfg.swing_ma_period)
+            runner_bars = view.bars(pos.symbol, lookback=tp_cfg.runner_ma_period)
+            trail_ma = sma(swing_bars, tp_cfg.swing_ma_period)
+            runner_ma = sma(runner_bars, tp_cfg.runner_ma_period)
+        else:
+            trail_bars = view.bars(pos.symbol, lookback=tp_cfg.trail_ma_period)
+            trail_ma = sma(trail_bars, tp_cfg.trail_ma_period)
+            runner_ma = None
+
         sig = assessments.get(pos.symbol)
         thesis_bad = sig.thesis_invalidated if sig is not None else False
 
@@ -108,7 +119,8 @@ def decide(
             trail_ma_value=trail_ma,
             thesis_invalidated=thesis_bad,
             stops=profile.stops,
-            tp=profile.take_profit,
+            tp=tp_cfg,
+            runner_ma_value=runner_ma,
         )
         if action.sell_shares > 0 and action.reason is not None:
             intents.append(
@@ -132,7 +144,14 @@ def decide(
         if action.updated_position is not None:
             surviving.append(action.updated_position)
 
-    # 2. Portfolio-level reductions (circuit breaker cap or >75% rebalance trim).
+    # 2. Portfolio-level reductions (single-name runaway cap, circuit breaker, or >75% trim).
+    max_single_wt = (
+        tp_cfg.max_single_position_weight if isinstance(tp_cfg, CushionRunnerTakeProfit) else None
+    )
+    laggards_first = (
+        tp_cfg.trim_laggards_first if isinstance(tp_cfg, CushionRunnerTakeProfit) else False
+    )
+
     reductions, kept_positions = plan_exposure_reductions(
         surviving_positions=surviving,
         mark_prices=mark_prices,
@@ -140,6 +159,8 @@ def decide(
         exposure_cap=breaker.exposure_cap,
         breaker_active=breaker.breaker_active,
         allocation=profile.allocation,
+        max_single_weight=max_single_wt,
+        trim_laggards_first=laggards_first,
     )
     for red in reductions:
         intents.append(

@@ -196,12 +196,55 @@ class Stops(_Section):
     thesis_stop: bool
 
 
-class TakeProfit(_Section):
+class TwoStageTakeProfit(_Section):
+    """Classic 2-stage swing exit: partial scale-out at +R, then ATR/MA trail."""
+
     stage1_r_multiple: PositiveDecimal
     stage1_fraction: Fraction
     breakeven_after_stage1: bool
     trail_atr_multiple: PositiveDecimal = Field(le=10)
     trail_ma_period: int = Field(ge=2, le=250)
+
+    @property
+    def max_ma_period(self) -> int:
+        return self.trail_ma_period
+
+
+class CushionRunnerTakeProfit(_Section):
+    """PnL-cushion-scaled 3-tranche exit for holding long-term bull winners safely."""
+
+    policy: Literal["cushion-runner"] = "cushion-runner"
+    stage1_r_multiple: PositiveDecimal
+    stage1_fraction: Fraction
+    stage2_r_multiple: PositiveDecimal
+    stage2_fraction: Fraction
+    swing_ma_period: int = Field(ge=5, le=250)
+    swing_atr_multiple: PositiveDecimal = Field(le=10)
+    runner_ma_period: int = Field(ge=20, le=500)
+    base_runner_atr_multiple: PositiveDecimal = Field(le=12)
+    high_cushion_gain_pct: Fraction
+    high_cushion_atr_multiple: PositiveDecimal = Field(le=15)
+    profit_lock_floor_ratio: Fraction
+    catastrophe_buffer_pct: Fraction
+    max_single_position_weight: Fraction
+    trim_laggards_first: bool
+
+    @property
+    def max_ma_period(self) -> int:
+        return max(self.swing_ma_period, self.runner_ma_period)
+
+    @model_validator(mode="after")
+    def _check(self) -> Self:
+        if self.stage1_r_multiple >= self.stage2_r_multiple:
+            raise ValueError("stage1_r_multiple must be < stage2_r_multiple")
+        if self.swing_ma_period >= self.runner_ma_period:
+            raise ValueError("swing_ma_period must be < runner_ma_period")
+        if self.base_runner_atr_multiple > self.high_cushion_atr_multiple:
+            raise ValueError("base_runner_atr_multiple must be <= high_cushion_atr_multiple")
+        return self
+
+
+TakeProfit = TwoStageTakeProfit | CushionRunnerTakeProfit
 
 
 class CircuitBreaker(_Section):
@@ -264,7 +307,7 @@ class Profile(_Section):
                 self.regime.ma_period,
                 self.signal.required_bars,
                 self.stops.atr_period + 1,
-                self.take_profit.trail_ma_period,
+                self.take_profit.max_ma_period,
             )
             + 5
         )
