@@ -36,3 +36,7 @@ uses [Semantic Versioning](https://semver.org/).
   and 20% bear-regime new-entry exposure cap (`SPY <= SMA200`).
 - Reusable snapshot aliases (`toldyou data list`, `toldyou data alias`, `--alias` on ingest) and
   explicit `--start` / `--end` regime window flags on `backtest`, `compare`, and `validate`.
+- Point-in-time SEC EDGAR XBRL fundamentals (`FundamentalPoint`, `SecEdgarFundamentalsProvider`,
+  `fundamentals.parquet`, `MarketView.ttm_eps()`, `MarketView.pe_ratio()` keyed strictly by
+  `available_at <= as_of` with post-filing split invariance) and cross-sectional sector value
+  strategy `lowest-pe-sector` (`value8-pe` `0.1.0`, `value8-pe-trend` `0.1.0`).

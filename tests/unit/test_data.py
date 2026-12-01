@@ -3,11 +3,13 @@ from decimal import Decimal
 from pathlib import Path
 
 import pytest
+from pydantic import ValidationError
 
 from toldyou_brain.core import (
     Bar,
     CorporateAction,
     DataQualityError,
+    FundamentalPoint,
     LookAheadError,
     QualityGrade,
     RatePoint,
@@ -16,11 +18,14 @@ from toldyou_brain.core import (
 )
 from toldyou_brain.data import (
     CsvDirBarProvider,
+    CsvFundamentalsProvider,
     CsvRateProvider,
     MarketHistory,
     SyntheticBarProvider,
+    SyntheticFundamentalsProvider,
     SyntheticRateProvider,
     decision_timestamps_utc,
+    extract_edgar_eps_points,
     is_nyse_session,
     load_snapshot,
     next_nyse_session,
@@ -255,3 +260,238 @@ def test_market_view_blocks_lookahead() -> None:
         view.bars(AAPL, up_to=future)
     with pytest.raises(LookAheadError):
         view.cash_rate(up_to=future)
+    with pytest.raises(LookAheadError):
+        view.ttm_eps(AAPL, up_to=future)
+    with pytest.raises(LookAheadError):
+        view.pe_ratio(AAPL, up_to=future)
+
+
+def test_fundamental_point_and_edgar_xbrl_extraction() -> None:
+    with pytest.raises(ValidationError, match="available_at"):
+        FundamentalPoint(
+            symbol=AAPL,
+            period_start=date(2025, 1, 1),
+            period_end=date(2025, 3, 31),
+            available_at=date(2025, 3, 30),
+            diluted_eps=Decimal("1.50"),
+            form="10-Q",
+        )
+
+    facts_json = {
+        "facts": {
+            "us-gaap": {
+                "EarningsPerShareDiluted": {
+                    "units": {
+                        "USD/shares": [
+                            # Original Q1 filing at pre-split $4.00 EPS:
+                            {
+                                "start": "2024-01-01",
+                                "end": "2024-03-31",
+                                "filed": "2024-05-02",
+                                "val": 4.0,
+                                "form": "10-Q",
+                            },
+                            # Next year's comparative column retroactively restated to $1.00:
+                            {
+                                "start": "2024-01-01",
+                                "end": "2024-03-31",
+                                "filed": "2025-05-02",
+                                "val": 1.0,
+                                "form": "10-Q",
+                            },
+                            # Ignored YTD 6-month cumulative span (~181 days):
+                            {
+                                "start": "2024-01-01",
+                                "end": "2024-06-30",
+                                "filed": "2024-08-02",
+                                "val": 3.5,
+                                "form": "10-Q",
+                            },
+                        ]
+                    }
+                },
+                # Loss quarter where ASC 260 omitted Diluted and reported only Basic:
+                "EarningsPerShareBasic": {
+                    "units": {
+                        "USD / shares": [
+                            {
+                                "start": "2024-04-01",
+                                "end": "2024-06-30",
+                                "filed": "2024-08-02",
+                                "val": -0.5,
+                                "form": "10-Q",
+                            }
+                        ]
+                    }
+                },
+            }
+        }
+    }
+    pts = extract_edgar_eps_points(AAPL, facts_json, date(2024, 1, 1), date(2025, 12, 31))
+    assert len(pts) == 2
+    # Must preserve original $4.00 as filed on 2024-05-02, ignoring 2025 restatement!
+    assert pts[0].available_at == date(2024, 5, 2)
+    assert pts[0].diluted_eps == Decimal("4.0000")
+    assert pts[1].diluted_eps == Decimal("-0.5000")
+
+
+def test_market_view_ttm_eps_pe_no_lookahead_and_splits(tmp_path: Path) -> None:
+    """Prove filing-date visibility, LTM stub math, split invariance, and CSV/Parquet round-trip."""
+    bars = [
+        Bar(
+            symbol=AAPL,
+            session=d,
+            open=px,
+            high=px,
+            low=px,
+            close=px,
+            volume=1_000_000,
+        )
+        for d, px in [
+            (date(2025, 1, 15), Decimal("80.00")),
+            (date(2025, 2, 20), Decimal("80.00")),
+            (date(2025, 5, 5), Decimal("90.00")),
+            (date(2025, 6, 2), Decimal("45.00")),  # 2-for-1 split ex-date!
+            (date(2026, 2, 2), Decimal("45.00")),  # >200 days stale without new filings
+        ]
+    ]
+    split = CorporateAction(
+        symbol=AAPL, ex_date=date(2025, 6, 2), split_ratio=Decimal(2), cash_dividend=Decimal(0)
+    )
+    rates = [RatePoint(session=b.session, annual_rate=Decimal("0.04")) for b in bars]
+    fundamentals = [
+        # Prior-year Q1 2024 ($1.00) + FY 2024 10-K ($4.00, filed Feb 20, 2025) + Q1 2025 ($1.50):
+        FundamentalPoint(
+            symbol=AAPL,
+            period_start=date(2024, 1, 1),
+            period_end=date(2024, 3, 31),
+            available_at=date(2024, 5, 3),
+            diluted_eps=Decimal("1.00"),
+            form="10-Q",
+        ),
+        FundamentalPoint(
+            symbol=AAPL,
+            period_start=date(2024, 1, 1),
+            period_end=date(2024, 12, 31),
+            available_at=date(2025, 2, 20),
+            diluted_eps=Decimal("4.00"),
+            form="10-K",
+        ),
+        FundamentalPoint(
+            symbol=AAPL,
+            period_start=date(2025, 1, 1),
+            period_end=date(2025, 3, 31),
+            available_at=date(2025, 5, 5),
+            diluted_eps=Decimal("1.50"),
+            form="10-Q",
+        ),
+    ]
+    history = MarketHistory(bars, rates, corporate_actions=[split], fundamentals=fundamentals)
+
+    # 1. On 2025-01-15 (before FY2024 10-K is filed on Feb 20): FY2024 is NOT yet visible!
+    assert history.view(date(2025, 1, 15)).ttm_eps(AAPL) is None
+    assert history.view(date(2025, 1, 15)).pe_ratio(AAPL) is None
+
+    # 2. On 2025-02-20 (filing day of FY2024 10-K): TTM EPS = 4.00, P/E = 80 / 4 = 20.00.
+    assert history.view(date(2025, 2, 20)).ttm_eps(AAPL) == Decimal("4.00")
+    assert history.view(date(2025, 2, 20)).pe_ratio(AAPL) == Decimal("20.00")
+
+    # 3. On 2025-05-05 (Q1 2025 filed): LTM stub = 4.00 + 1.50 - 1.00 = 4.50, P/E = 90 / 4.5 = 20.
+    assert history.view(date(2025, 5, 5)).ttm_eps(AAPL) == Decimal("4.50")
+    assert history.view(date(2025, 5, 5)).pe_ratio(AAPL) == Decimal("20.00")
+
+    # 4. On 2025-06-02 (2-for-1 split ex-date): raw close halves to 45.00 AND historical EPS
+    #    halves to 2.25, keeping P/E invariant at 20.00!
+    assert history.view(date(2025, 6, 2)).ttm_eps(AAPL) == Decimal("2.25")
+    assert history.view(date(2025, 6, 2)).pe_ratio(AAPL) == Decimal("20.00")
+
+    # 5. Stale fundamentals (>200 days after latest period_end) return None.
+    assert history.view(date(2026, 2, 2)).pe_ratio(AAPL) is None
+
+    # 6. CSV provider + Parquet snapshot persistence + tamper check.
+    csv_dir = tmp_path / "fcsv"
+    csv_dir.mkdir()
+    assert (
+        CsvFundamentalsProvider(csv_dir).fetch_fundamentals(
+            [AAPL], date(2025, 1, 1), date(2025, 6, 5)
+        )
+        == []
+    )
+    (csv_dir / "fundamentals.csv").write_text(
+        "symbol,period_start,period_end,available_at,diluted_eps,form\n"
+        "AAPL,2024-01-01,2024-12-31,2025-02-20,4.00,10-K\n"
+    )
+    loaded_csv = CsvFundamentalsProvider(csv_dir).fetch_fundamentals(
+        [AAPL], date(2025, 1, 1), date(2025, 6, 5)
+    )
+    assert len(loaded_csv) == 1
+
+    syn_pts = SyntheticFundamentalsProvider().fetch_fundamentals(
+        [AAPL, SPY], date(2025, 1, 1), date(2025, 12, 31)
+    )
+    assert syn_pts
+    assert all(p.symbol == AAPL for p in syn_pts)
+
+    b_two = bars[1:3]
+    summary = validate_dataset(
+        [
+            Bar(
+                symbol=AAPL,
+                session=date(2025, 1, 2),
+                open=Decimal(80),
+                high=Decimal(80),
+                low=Decimal(80),
+                close=Decimal(80),
+                volume=100,
+            ),
+            Bar(
+                symbol=AAPL,
+                session=date(2025, 1, 3),
+                open=Decimal(80),
+                high=Decimal(80),
+                low=Decimal(80),
+                close=Decimal(80),
+                volume=100,
+            ),
+        ],
+        [RatePoint(session=date(2025, 1, 2), annual_rate=Decimal("0.04"))],
+        [AAPL],
+        min_sessions=2,
+        fundamentals=loaded_csv,
+    )
+    assert summary.fundamental_points == 1
+    assert len(b_two) == 2
+    snap_dir = tmp_path / "fstore"
+    manifest = write_snapshot(
+        snap_dir,
+        [
+            Bar(
+                symbol=AAPL,
+                session=date(2025, 1, 2),
+                open=Decimal(80),
+                high=Decimal(80),
+                low=Decimal(80),
+                close=Decimal(80),
+                volume=100,
+            ),
+            Bar(
+                symbol=AAPL,
+                session=date(2025, 1, 3),
+                open=Decimal(80),
+                high=Decimal(80),
+                low=Decimal(80),
+                close=Decimal(80),
+                volume=100,
+            ),
+        ],
+        [RatePoint(session=date(2025, 1, 2), annual_rate=Decimal("0.04"))],
+        summary,
+        providers=["csv"],
+        grades=[QualityGrade.RESEARCH],
+        fundamentals=loaded_csv,
+    )
+    snap = load_snapshot(snap_dir, manifest.snapshot_id)
+    assert len(snap.fundamentals) == 1
+    (snap_dir / "snapshots" / manifest.snapshot_id / "fundamentals.parquet").write_bytes(b"bad")
+    with pytest.raises(DataQualityError, match=r"fundamentals\.parquet"):
+        load_snapshot(snap_dir, manifest.snapshot_id)

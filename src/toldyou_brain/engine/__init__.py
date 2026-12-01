@@ -82,6 +82,7 @@ def decide(
         symbols=leaders,
         config=profile.signal,
         benchmark=profile.regime.benchmark,
+        sectors=profile.universe.leaders,
     )
 
     intents: list[OrderIntent] = []

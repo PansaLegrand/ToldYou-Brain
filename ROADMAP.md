@@ -47,9 +47,10 @@ Design: [docs/data.md](docs/data.md).
 
 - ✅ Provider interfaces (`BarProvider`, `CorporateActionProvider`, `RateProvider`) with quality grades
 - ✅ Adapters: `yfinance` (raw unadjusted OHLCV + splits/dividends), keyless `FRED` CSV (`DTB3` with
-  `^IRX` fallback), local CSV, and deterministic NYSE-session `synthetic`
-- ✅ Parquet snapshot store (`bars.parquet`, `corporate_actions.parquet`, `rates.parquet`,
-  `manifest.json` with SHA-256 verification)
+  `^IRX` fallback), `sec-edgar` (point-in-time XBRL `10-Q`/`10-K` diluted EPS keyed by filing date),
+  local CSV, and deterministic NYSE-session `synthetic`
+- ✅ Parquet snapshot store (`bars.parquet`, `corporate_actions.parquet`, `fundamentals.parquet`,
+  `rates.parquet`, `manifest.json` with SHA-256 verification)
 - ✅ NYSE trading calendar (`exchange_calendars` `XNYS`): holiday/weekend awareness, missing-session
   quality checks, and next-NYSE-session `OrderIntent.valid_until` expiry
 - ✅ Point-in-time backward split & dividend adjustment inside `MarketView` (only actions with
@@ -122,6 +123,7 @@ every winning strategy before trusting it.
   - `trend-momentum` (moving-average alignment + medium-term momentum)
   - `pullback-uptrend` (controlled RSI dip & bounce inside structural uptrends)
   - `relative-strength` (volatility-adjusted excess return over `SPY` in uptrends)
+  - `lowest-pe-sector` (cross-sectional 1-per-sector lowest trailing P/E using point-in-time SEC EDGAR `10-Q`/`10-K` filing dates, with optional falling-knife trend filter)
 - ✅ Parent round-trip trade accounting (net R-multiples across `TP-1` + `TP-2`), Sortino, Calmar,
   and annualised turnover
 - ✅ `toldyou validate`: strict 70/30 in-sample / out-of-sample split + rolling walk-forward harness

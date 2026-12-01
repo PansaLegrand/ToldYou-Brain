@@ -76,6 +76,10 @@ class TrendMomentumConfig(_Section):
     thesis_break_below_slow_ma_pct: Fraction
 
     @property
+    def requires_fundamentals(self) -> bool:
+        return False
+
+    @property
     def required_bars(self) -> int:
         return max(self.slow_ma_period, self.momentum_lookback + 1)
 
@@ -96,6 +100,10 @@ class PullbackUptrendConfig(_Section):
     rsi_min: Decimal = Field(gt=0, lt=100)
     rsi_max: Decimal = Field(gt=0, lt=100)
     thesis_break_below_trend_ma_pct: Fraction
+
+    @property
+    def requires_fundamentals(self) -> bool:
+        return False
 
     @property
     def required_bars(self) -> int:
@@ -122,6 +130,10 @@ class RelativeStrengthConfig(_Section):
     thesis_break_below_trend_ma_pct: Fraction
 
     @property
+    def requires_fundamentals(self) -> bool:
+        return False
+
+    @property
     def required_bars(self) -> int:
         return max(self.trend_ma_period, self.long_lookback + 1, self.vol_period + 1)
 
@@ -132,8 +144,27 @@ class RelativeStrengthConfig(_Section):
         return self
 
 
+class LowestPeSectorConfig(_Section):
+    """Cross-sectional value: pick the lowest positive trailing P/E stock in each sector."""
+
+    strategy: Literal["lowest-pe-sector"] = "lowest-pe-sector"
+    max_pe: PositiveDecimal = Field(le=500)
+    rebalance_every_sessions: int = Field(ge=1, le=252)
+    rotation_pe_discount: Fraction = Decimal("0.05")
+    trend_ma_period: int | None = Field(default=None, ge=10, le=500)
+    thesis_break_below_trend_ma_pct: Fraction = Decimal("0.05")
+
+    @property
+    def requires_fundamentals(self) -> bool:
+        return True
+
+    @property
+    def required_bars(self) -> int:
+        return max(20, self.trend_ma_period or 20)
+
+
 SignalConfig = Annotated[
-    TrendMomentumConfig | PullbackUptrendConfig | RelativeStrengthConfig,
+    TrendMomentumConfig | PullbackUptrendConfig | RelativeStrengthConfig | LowestPeSectorConfig,
     Field(discriminator="strategy"),
 ]
 

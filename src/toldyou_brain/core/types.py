@@ -133,3 +133,34 @@ class RatePoint(BaseModel):
 
     session: date
     annual_rate: Decimal = Field(ge=0, le=1)
+
+
+class FundamentalPoint(BaseModel):
+    """One reported diluted EPS observation keyed by SEC filing date (``available_at``).
+
+    ``diluted_eps`` is stored in the share basis as originally filed on ``available_at``.
+    ``MarketView`` only exposes observations with ``available_at <= as_of`` and adjusts for
+    any stock splits whose ``ex_date`` occurred between ``available_at`` and ``as_of``.
+    """
+
+    model_config = ConfigDict(frozen=True, strict=True, extra="forbid")
+
+    symbol: Symbol
+    period_start: date
+    period_end: date
+    available_at: date
+    diluted_eps: Decimal
+    form: str = Field(min_length=1)
+
+    @field_validator("symbol")
+    @classmethod
+    def _canonical_symbol(cls, value: str) -> Symbol:
+        return parse_symbol(value)
+
+    @model_validator(mode="after")
+    def _valid_dates(self) -> Self:
+        if self.period_end < self.period_start:
+            raise ValueError("period_end must be >= period_start")
+        if self.available_at < self.period_end:
+            raise ValueError("available_at (filing date) must be >= period_end")
+        return self

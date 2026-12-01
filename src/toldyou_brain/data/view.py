@@ -1,24 +1,32 @@
-"""Point-in-time MarketView with look-ahead guard and as-of split/dividend adjustment."""
+"""Point-in-time MarketView with look-ahead guard, adjustments, and filing-date P/E."""
 
 from bisect import bisect_right
 from collections import defaultdict
 from collections.abc import Sequence
-from datetime import date
+from datetime import date, timedelta
 from decimal import Decimal
 
-from toldyou_brain.core import Bar, CorporateAction, LookAheadError, RatePoint, Symbol
+from toldyou_brain.core import (
+    Bar,
+    CorporateAction,
+    FundamentalPoint,
+    LookAheadError,
+    RatePoint,
+    Symbol,
+)
 
 _QUANT6 = Decimal("0.000001")
 
 
 class MarketHistory:
-    """Indexed raw bar, corporate-action, and rate history supporting fast ``as_of`` slicing."""
+    """Indexed raw bar, corporate-action, fundamental, and rate history."""
 
     def __init__(
         self,
         bars: Sequence[Bar],
         rates: Sequence[RatePoint],
         corporate_actions: Sequence[CorporateAction] = (),
+        fundamentals: Sequence[FundamentalPoint] = (),
     ) -> None:
         grouped: dict[Symbol, list[Bar]] = defaultdict(list)
         for bar in bars:
@@ -45,6 +53,17 @@ class MarketHistory:
             ordered_acts = tuple(sorted(acts, key=lambda a: a.ex_date))
             self._actions[symbol] = ordered_acts
             self._action_dates[symbol] = tuple(a.ex_date for a in ordered_acts)
+
+        fund_grouped: dict[Symbol, list[FundamentalPoint]] = defaultdict(list)
+        for fpt in fundamentals:
+            fund_grouped[fpt.symbol].append(fpt)
+
+        self._fundamentals: dict[Symbol, tuple[FundamentalPoint, ...]] = {}
+        self._fund_avail_dates: dict[Symbol, tuple[date, ...]] = {}
+        for symbol, fpts in fund_grouped.items():
+            ordered_f = tuple(sorted(fpts, key=lambda f: (f.available_at, f.period_end)))
+            self._fundamentals[symbol] = ordered_f
+            self._fund_avail_dates[symbol] = tuple(f.available_at for f in ordered_f)
 
         ordered_rates = tuple(sorted(rates, key=lambda r: r.session))
         self._rates = ordered_rates
@@ -81,12 +100,7 @@ class MarketHistory:
 def _backward_adjust(
     raw_series: tuple[Bar, ...], actions: tuple[CorporateAction, ...]
 ) -> tuple[Bar, ...]:
-    """Adjust ``raw_series`` backward using only ``actions`` already visible at ``as_of``.
-
-    The newest bar in ``raw_series`` has adjustment factor ``1`` (matching its actual traded
-    price on ``as_of``), while earlier bars prior to each ``ex_date`` are scaled for splits and
-    cash dividends so moving averages, RSI, ATR, and momentum remain continuous.
-    """
+    """Adjust ``raw_series`` backward using only ``actions`` already visible at ``as_of``."""
     if not raw_series or not actions:
         return raw_series
 
@@ -137,6 +151,93 @@ def _backward_adjust(
 
     out.reverse()
     return tuple(out)
+
+
+def _compute_asof_ttm_eps(
+    visible_pts: Sequence[FundamentalPoint],
+    visible_actions: Sequence[CorporateAction],
+    cutoff: date,
+) -> Decimal | None:
+    """Compute point-in-time TTM diluted EPS in ``cutoff``'s share basis (no look-ahead)."""
+    if not visible_pts:
+        return None
+
+    def _split_adj_eps(pt: FundamentalPoint) -> Decimal:
+        eps = pt.diluted_eps
+        for act in visible_actions:
+            if pt.available_at < act.ex_date <= cutoff and act.split_ratio != Decimal(1):
+                eps = eps / act.split_ratio
+        return eps
+
+    quarters: list[tuple[date, date, Decimal]] = []
+    annuals: list[tuple[date, date, Decimal]] = []
+    for pt in visible_pts:
+        days = (pt.period_end - pt.period_start).days
+        adj_val = _split_adj_eps(pt)
+        if 70 <= days <= 110:
+            quarters.append((pt.period_start, pt.period_end, adj_val))
+        elif 345 <= days <= 380:
+            annuals.append((pt.period_start, pt.period_end, adj_val))
+
+    quarters.sort(key=lambda x: x[1])
+    annuals.sort(key=lambda x: x[1])
+
+    latest_end = max(
+        [q[1] for q in quarters] + [a[1] for a in annuals],
+        default=None,
+    )
+    if latest_end is None or (cutoff - latest_end) > timedelta(days=200):
+        return None
+
+    latest_ann = annuals[-1] if annuals else None
+    # Case 1: Most recent period end is a full-year 10-K.
+    if latest_ann is not None and latest_ann[1] == latest_end:
+        return latest_ann[2]
+
+    # Case 2: Try 4 consecutive contiguous ~90d quarters spanning ~1 year.
+    non_overlap_q: list[tuple[date, date, Decimal]] = []
+    for q_s, q_e, q_val in reversed(quarters):
+        if not non_overlap_q:
+            non_overlap_q.append((q_s, q_e, q_val))
+        else:
+            gap_days = (non_overlap_q[-1][0] - q_e).days
+            if -5 <= gap_days <= 15:
+                non_overlap_q.append((q_s, q_e, q_val))
+        if len(non_overlap_q) == 4:
+            break
+    if len(non_overlap_q) == 4 and (non_overlap_q[0][1] - non_overlap_q[3][0]).days <= 385:
+        return sum((q[2] for q in non_overlap_q), start=Decimal(0))
+
+    # Case 3: Standard LTM stub formula: FY_10K + newer_10Qs - matching_prior_year_10Qs.
+    if latest_ann is not None:
+        ann_start, ann_end, ann_eps = latest_ann
+        newer_qs = [q for q in quarters if q[1] > ann_end]
+        dedup_new: list[tuple[date, date, Decimal]] = []
+        for q in newer_qs:
+            prev_end = dedup_new[-1][1] if dedup_new else ann_end
+            if -5 <= (q[0] - prev_end).days <= 15:
+                dedup_new.append(q)
+        k = len(dedup_new)
+        if 1 <= k <= 3:
+            inside_ann = [
+                q
+                for q in quarters
+                if q[0] >= ann_start - timedelta(days=10) and q[1] <= ann_end + timedelta(days=10)
+            ]
+            matched_old: list[Decimal] = []
+            for q_new in dedup_new:
+                candidates_old = [
+                    q_old for q_old in inside_ann if 345 <= (q_new[1] - q_old[1]).days <= 385
+                ]
+                if candidates_old:
+                    matched_old.append(candidates_old[-1][2])
+            if len(matched_old) == k:
+                new_sum = sum((q[2] for q in dedup_new), start=Decimal(0))
+                old_sum = sum(matched_old, start=Decimal(0))
+                return ann_eps + new_sum - old_sum
+        return ann_eps
+
+    return None
 
 
 class MarketView:
@@ -192,6 +293,30 @@ class MarketView:
     ) -> Bar | None:
         series = self.bars(symbol, lookback=1, up_to=up_to, adjusted=adjusted)
         return series[-1] if series else None
+
+    def ttm_eps(self, symbol: Symbol, up_to: date | None = None) -> Decimal | None:
+        """Trailing-12-month diluted EPS strictly from filings with ``available_at <= as_of``."""
+        cutoff = self._guard(up_to)
+        avail_dates = self._history._fund_avail_dates.get(symbol)
+        if not avail_dates:
+            return None
+        f_end = bisect_right(avail_dates, cutoff)
+        visible_pts = self._history._fundamentals[symbol][:f_end]
+
+        act_dates = self._history._action_dates.get(symbol)
+        visible_actions = (
+            self._history._actions[symbol][: bisect_right(act_dates, cutoff)] if act_dates else ()
+        )
+        return _compute_asof_ttm_eps(visible_pts, visible_actions, cutoff=cutoff)
+
+    def pe_ratio(self, symbol: Symbol, up_to: date | None = None) -> Decimal | None:
+        """Point-in-time trailing P/E (``raw_close / ttm_eps``) when ``ttm_eps > 0``."""
+        cutoff = self._guard(up_to)
+        raw_bar = self.latest_bar(symbol, up_to=cutoff, adjusted=False)
+        eps = self.ttm_eps(symbol, up_to=cutoff)
+        if raw_bar is None or eps is None or eps <= 0:
+            return None
+        return (raw_bar.close / eps).quantize(Decimal("0.01"))
 
     def cash_rate(self, up_to: date | None = None) -> Decimal:
         """Latest known annualised risk-free rate on or before ``as_of``."""

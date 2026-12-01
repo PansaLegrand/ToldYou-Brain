@@ -217,7 +217,14 @@ def run_backtest(
     persist_artefacts: bool = True,
 ) -> BacktestResult:
     """Run an event-driven daily simulation over a session window of ``snapshot``."""
-    history = MarketHistory(snapshot.bars, snapshot.rates, snapshot.corporate_actions)
+    if profile.signal.requires_fundamentals and not snapshot.fundamentals:
+        raise DataQualityError(
+            f"profile {profile.profile.name!r} requires point-in-time fundamentals, "
+            f"but snapshot {snapshot.manifest.snapshot_id!r} contains none"
+        )
+    history = MarketHistory(
+        snapshot.bars, snapshot.rates, snapshot.corporate_actions, snapshot.fundamentals
+    )
     sim_sessions = _select_sim_sessions(
         all_sessions=history.sessions,
         evaluation_sessions=evaluation_sessions,

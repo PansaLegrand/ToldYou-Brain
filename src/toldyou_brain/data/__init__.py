@@ -6,6 +6,13 @@ from toldyou_brain.data.calendar import (
     next_nyse_session,
     nyse_sessions,
 )
+from toldyou_brain.data.fundamentals import (
+    CsvFundamentalsProvider,
+    FundamentalsProvider,
+    SecEdgarFundamentalsProvider,
+    SyntheticFundamentalsProvider,
+    extract_edgar_eps_points,
+)
 from toldyou_brain.data.providers import (
     BarProvider,
     CsvDirBarProvider,
@@ -34,18 +41,23 @@ from toldyou_brain.data.view import MarketHistory, MarketView
 __all__ = [
     "BarProvider",
     "CsvDirBarProvider",
+    "CsvFundamentalsProvider",
     "CsvRateProvider",
     "FredCsvRateProvider",
+    "FundamentalsProvider",
     "LoadedSnapshot",
     "MarketHistory",
     "MarketView",
     "QualitySummary",
     "RateProvider",
+    "SecEdgarFundamentalsProvider",
     "SnapshotManifest",
     "SyntheticBarProvider",
+    "SyntheticFundamentalsProvider",
     "SyntheticRateProvider",
     "YFinanceBarProvider",
     "decision_timestamps_utc",
+    "extract_edgar_eps_points",
     "is_nyse_session",
     "list_snapshots",
     "load_snapshot",

@@ -7,7 +7,14 @@ from decimal import Decimal
 
 from pydantic import BaseModel, ConfigDict
 
-from toldyou_brain.core import Bar, CorporateAction, DataQualityError, RatePoint, Symbol
+from toldyou_brain.core import (
+    Bar,
+    CorporateAction,
+    DataQualityError,
+    FundamentalPoint,
+    RatePoint,
+    Symbol,
+)
 from toldyou_brain.data.calendar import is_nyse_session, nyse_sessions
 
 
@@ -17,6 +24,7 @@ class QualitySummary(BaseModel):
     symbol_count: int
     total_bars: int
     corporate_actions: int = 0
+    fundamental_points: int = 0
     rate_points: int
     first_session: date
     last_session: date
@@ -29,6 +37,7 @@ def validate_dataset(
     required_symbols: Sequence[Symbol],
     min_sessions: int,
     corporate_actions: Sequence[CorporateAction] = (),
+    fundamentals: Sequence[FundamentalPoint] = (),
     max_single_day_move: Decimal = Decimal("0.65"),
     check_nyse_calendar: bool = True,
 ) -> QualitySummary:
@@ -118,6 +127,7 @@ def validate_dataset(
         symbol_count=len(by_symbol),
         total_bars=len(bars),
         corporate_actions=len(corporate_actions),
+        fundamental_points=len(fundamentals),
         rate_points=len(rates),
         first_session=first_session,
         last_session=last_session,

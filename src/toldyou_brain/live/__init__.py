@@ -59,7 +59,14 @@ def run_live_session(
     account_path: Path | None = None,
 ) -> LiveRunOutput:
     """Run one fail-closed post-close decision pass on ``snapshot`` and persist intents + audit."""
-    history = MarketHistory(snapshot.bars, snapshot.rates, snapshot.corporate_actions)
+    if profile.signal.requires_fundamentals and not snapshot.fundamentals:
+        raise ReconciliationError(
+            f"profile {profile.profile.name!r} requires point-in-time fundamentals, "
+            f"but snapshot {snapshot.manifest.snapshot_id!r} contains none"
+        )
+    history = MarketHistory(
+        snapshot.bars, snapshot.rates, snapshot.corporate_actions, snapshot.fundamentals
+    )
     if not history.sessions:
         raise ReconciliationError("snapshot contains no trading sessions")
 

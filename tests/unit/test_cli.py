@@ -10,6 +10,7 @@ REPO_ROOT = Path(__file__).resolve().parents[2]
 CORE70 = str(REPO_ROOT / "profiles" / "core70.toml")
 PULLBACK = str(REPO_ROOT / "profiles" / "core70-pullback.toml")
 REL_STRENGTH = str(REPO_ROOT / "profiles" / "core70-rs.toml")
+VALUE8_PE = str(REPO_ROOT / "profiles" / "value8-pe.toml")
 
 
 def test_version(capsys: pytest.CaptureFixture[str]) -> None:
@@ -62,6 +63,7 @@ def test_end_to_end_cli_ingest_backtest_compare_decide(
             CORE70,
             PULLBACK,
             REL_STRENGTH,
+            VALUE8_PE,
             "--provider",
             "synthetic",
             "--end",
@@ -75,7 +77,9 @@ def test_end_to_end_cli_ingest_backtest_compare_decide(
         ]
     )
     assert rc_ing == 0
-    assert "alias=synth-bench" in capsys.readouterr().out
+    ing_out = capsys.readouterr().out
+    assert "alias=synth-bench" in ing_out
+    assert "fundamentals=" in ing_out
 
     assert main(["data", "list", "--data-dir", data_dir]) == 0
     ls_out = capsys.readouterr().out
@@ -108,6 +112,7 @@ def test_end_to_end_cli_ingest_backtest_compare_decide(
             CORE70,
             PULLBACK,
             REL_STRENGTH,
+            VALUE8_PE,
             "--sessions",
             "60",
             "--data-dir",
@@ -119,6 +124,7 @@ def test_end_to_end_cli_ingest_backtest_compare_decide(
     assert "# Strategy Comparison" in cmp_out
     assert "`core70-pullback`" in cmp_out
     assert "`core70-rs`" in cmp_out
+    assert "`value8-pe`" in cmp_out
 
     rc_dec = main(["decide", "--profile", CORE70, "--data-dir", data_dir])
     assert rc_dec == 0

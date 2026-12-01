@@ -13,6 +13,7 @@ from toldyou_brain.analytics import BacktestSummary, summarize_backtest
 from toldyou_brain.backtest import run_backtest
 from toldyou_brain.config import Profile, fingerprint
 from toldyou_brain.config.profile import (
+    LowestPeSectorConfig,
     PullbackUptrendConfig,
     RelativeStrengthConfig,
     TrendMomentumConfig,
@@ -205,6 +206,12 @@ def _perturbed_profiles(profile: Profile) -> list[tuple[str, str, str, Profile]]
                 update={"signal": sig.model_copy(update={"trend_ma_period": new_tr})}
             )
             variants.append(("signal.trend_ma_period", label, str(new_tr), p_sig))
+        elif isinstance(sig, LowestPeSectorConfig):
+            new_reb = max(5, min(252, round(float(sig.rebalance_every_sessions) * float(mult))))
+            p_sig = profile.model_copy(
+                update={"signal": sig.model_copy(update={"rebalance_every_sessions": new_reb})}
+            )
+            variants.append(("signal.rebalance_every_sessions", label, str(new_reb), p_sig))
 
     return variants
 
@@ -222,7 +229,9 @@ def run_validation(
     seed: int = 42,
 ) -> ValidationReport:
     """Execute full IS/OOS, walk-forward, ±20% sensitivity, and Monte Carlo validation."""
-    history = MarketHistory(snapshot.bars, snapshot.rates, snapshot.corporate_actions)
+    history = MarketHistory(
+        snapshot.bars, snapshot.rates, snapshot.corporate_actions, snapshot.fundamentals
+    )
     all_sessions = history.sessions
     if folds < 2:
         raise ValueError("folds must be >= 2")

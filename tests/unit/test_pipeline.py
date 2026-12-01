@@ -18,6 +18,7 @@ from toldyou_brain.contracts import (
 from toldyou_brain.core import (
     Bar,
     CorporateAction,
+    DataQualityError,
     QualityGrade,
     RatePoint,
     ReconciliationError,
@@ -26,6 +27,7 @@ from toldyou_brain.core import (
 )
 from toldyou_brain.data import (
     SyntheticBarProvider,
+    SyntheticFundamentalsProvider,
     SyntheticRateProvider,
     load_snapshot,
     nyse_sessions,
@@ -33,11 +35,14 @@ from toldyou_brain.data import (
     write_snapshot,
 )
 from toldyou_brain.live import run_live_session
+from toldyou_brain.validation import run_validation
 
 REPO_ROOT = Path(__file__).resolve().parents[2]
 PROFILE = load_profile(REPO_ROOT / "profiles" / "core70.toml")
 PROFILE_PB = load_profile(REPO_ROOT / "profiles" / "core70-pullback.toml")
 PROFILE_RS = load_profile(REPO_ROOT / "profiles" / "core70-rs.toml")
+PROFILE_PE = load_profile(REPO_ROOT / "profiles" / "value8-pe.toml")
+PROFILE_PE_TREND = load_profile(REPO_ROOT / "profiles" / "value8-pe-trend.toml")
 
 
 def test_deterministic_backtest_replay_all_strategies_and_live_reconciliation(
@@ -226,3 +231,66 @@ def test_contract_validation_invariants() -> None:
             rationale="naive dt",
             strategy="core70/trend-momentum",
         )
+
+
+def test_lowest_pe_sector_end_to_end_and_missing_fundamentals_guard(tmp_path: Path) -> None:
+    end = date(2026, 11, 27)
+    start = end - timedelta(days=620)
+    syms = PROFILE_PE.required_symbols
+    bars, actions = SyntheticBarProvider().fetch_bars_and_actions(syms, start, end)
+    rates = SyntheticRateProvider().fetch_rates("FRED:DTB3", start, end)
+
+    # 1. Price-only snapshot must fail closed when running a fundamental P/E profile.
+    sum_no_fund = validate_dataset(bars, rates, syms, min_sessions=360, corporate_actions=actions)
+    m_no_fund = write_snapshot(
+        tmp_path / "nofund",
+        bars,
+        rates,
+        sum_no_fund,
+        providers=["synthetic"],
+        grades=[QualityGrade.PROTOTYPE],
+        corporate_actions=actions,
+    )
+    snap_no_fund = load_snapshot(tmp_path / "nofund", m_no_fund.snapshot_id)
+    with pytest.raises(DataQualityError, match="point-in-time fundamentals"):
+        run_backtest(snap_no_fund, PROFILE_PE, tmp_path / "bt_fail", evaluation_sessions=120)
+    with pytest.raises(ReconciliationError, match="point-in-time fundamentals"):
+        run_live_session(snap_no_fund, PROFILE_PE, tmp_path / "live_fail")
+
+    # 2. Full snapshot with point-in-time fundamentals runs both value8-pe and value8-pe-trend.
+    fundamentals = SyntheticFundamentalsProvider().fetch_fundamentals(syms, start, end)
+    summary = validate_dataset(
+        bars, rates, syms, min_sessions=360, corporate_actions=actions, fundamentals=fundamentals
+    )
+    manifest = write_snapshot(
+        tmp_path / "withfund",
+        bars,
+        rates,
+        summary,
+        providers=["synthetic", "synthetic-fundamentals"],
+        grades=[QualityGrade.PROTOTYPE],
+        corporate_actions=actions,
+        fundamentals=fundamentals,
+    )
+    snap = load_snapshot(tmp_path / "withfund", manifest.snapshot_id)
+
+    bt_pe = run_backtest(snap, PROFILE_PE, tmp_path / "bt_pe", evaluation_sessions=120)
+    bt_pe2 = run_backtest(snap, PROFILE_PE, tmp_path / "bt_pe2", evaluation_sessions=120)
+    assert bt_pe.equity_curve == bt_pe2.equity_curve
+    assert all(pt.holdings_count <= 8 for pt in bt_pe.equity_curve)
+
+    bt_tr = run_backtest(snap, PROFILE_PE_TREND, tmp_path / "bt_tr", evaluation_sessions=120)
+    assert len(bt_tr.equity_curve) == 120
+
+    live_out = run_live_session(snap, PROFILE_PE, tmp_path / "live_ok")
+    assert live_out.decision.equity == Decimal("100000")
+
+    val_rep = run_validation(
+        snap,
+        PROFILE_PE,
+        tmp_path / "val_pe",
+        evaluation_sessions=120,
+        folds=2,
+        mc_paths=100,
+    )
+    assert len(val_rep.perturbations) == 10

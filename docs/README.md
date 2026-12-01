@@ -16,6 +16,8 @@ checked by tests. If the docs and the code disagree, that is a bug.
 | [strategy/core70-wise/spec.md](strategy/core70-wise/spec.md) | PnL-cushion-scaled 3-tranche bull-runner sell strategy (`core70-wise`) |
 | [strategy/core70-pullback/spec.md](strategy/core70-pullback/spec.md) | Controlled RSI pullback-bounce variant (`core70-pullback`) |
 | [strategy/core70-rs/spec.md](strategy/core70-rs/spec.md) | Volatility-adjusted relative-strength variant (`core70-rs`) |
+| [strategy/value8-pe/spec.md](strategy/value8-pe/spec.md) | Cross-sectional 8-sector lowest trailing P/E value strategy (`value8-pe`) |
+| [strategy/value8-pe-trend/spec.md](strategy/value8-pe-trend/spec.md) | Trend-confirmed 8-sector lowest trailing P/E variant (`value8-pe-trend`) |
 | [strategy/core70/changelog.md](strategy/core70/changelog.md) | Every `core70` rule change, with evidence |
 | [experiments/](experiments/README.md) | Research notes: hypotheses, results, decisions |
 | [adr/](adr/) | Architecture Decision Records: why things are the way they are |

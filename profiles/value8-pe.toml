@@ -1,0 +1,115 @@
+# value8-pe: Cross-sectional 8-sector lowest trailing P/E value strategy (pure mechanical P/E,
+# point-in-time SEC EDGAR filing dates, 1 stock per sector, cushion-runner sell protection).
+
+[profile]
+name = "value8-pe"
+version = "0.1.0"
+status = "research"
+description = "Pick the single lowest positive trailing P/E stock across 8 GICS sectors (32 blue-chip candidates, point-in-time SEC EDGAR EPS)."
+
+[universe]
+region = "north-america"
+min_market_cap_usd = 10000000000
+
+[universe.leaders]
+AAPL = "technology"
+AMGN = "healthcare"
+AMZN = "consumer-discretionary"
+AXP = "financials"
+BAC = "financials"
+CAT = "industrials"
+COP = "energy"
+COST = "consumer-staples"
+CSCO = "technology"
+CVX = "energy"
+DE = "industrials"
+EOG = "energy"
+GE = "industrials"
+GM = "consumer-discretionary"
+GOOGL = "communication"
+GS = "financials"
+HD = "consumer-discretionary"
+JPM = "financials"
+KO = "consumer-staples"
+LLY = "healthcare"
+MCD = "consumer-discretionary"
+META = "communication"
+MO = "consumer-staples"
+MPC = "energy"
+MSFT = "technology"
+NFLX = "communication"
+NVDA = "technology"
+PFE = "healthcare"
+PG = "consumer-staples"
+UNH = "healthcare"
+UNP = "industrials"
+VZ = "communication"
+
+[signal]
+strategy = "lowest-pe-sector"
+max_pe = 60.0
+rebalance_every_sessions = 21
+rotation_pe_discount = 0.05
+
+[allocation]
+target_stock_exposure = 0.70
+cash_floor = 0.30
+trim_above = 0.75
+refill_below = 0.65
+cash_yield_series = "FRED:DTB3"
+
+[holdings]
+min_positions = 8
+max_positions = 8
+
+[sizing]
+risk_per_position = 0.0065
+max_risk_per_position = 0.0085
+min_position_weight = 0.03
+max_position_weight = 0.09
+
+[concentration]
+max_sector_weight = 0.15
+max_names_per_sector = 1
+
+[stops]
+atr_period = 20
+atr_multiple = 2.5
+time_stop_sessions = 126
+thesis_stop = true
+
+[take_profit]
+policy = "cushion-runner"
+stage1_r_multiple = 1.5
+stage1_fraction = 0.20
+stage2_r_multiple = 3.0
+stage2_fraction = 0.25
+swing_ma_period = 20
+swing_atr_multiple = 2.5
+runner_ma_period = 120
+base_runner_atr_multiple = 3.5
+high_cushion_gain_pct = 0.40
+high_cushion_atr_multiple = 5.0
+profit_lock_floor_ratio = 0.45
+catastrophe_buffer_pct = 0.06
+max_single_position_weight = 0.15
+trim_laggards_first = true
+bear_regime_exposure_cap = 0.20
+
+[circuit_breaker]
+drawdown_trigger = 0.05
+reduced_stock_exposure = 0.35
+reset_drawdown = 0.03
+reset_on_regime = true
+rerisk_steps = 2
+
+[regime]
+benchmark = "SPY"
+ma_period = 200
+
+[backtest]
+evaluation_sessions = 252
+initial_cash = 100000
+slippage_bps = 5
+commission_per_share = 0.005
+min_commission = 1.00

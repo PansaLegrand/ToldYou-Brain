@@ -65,9 +65,9 @@ must be listed here and in `tests/architecture/test_layers.py`; an unlisted pack
 | 0 | `core` | Domain types, Decimal money helpers, symbols, errors | Exists |
 | 1 | `config` | Strategy profile schema, loading, fingerprinting | Exists |
 | 1 | `contracts` | Order intent, account snapshot, and backtest schemas | Exists |
-| 1 | `data` | Providers, quality gate, Parquet snapshots, as-of `MarketView` | Exists |
-| 2 | `features` | Indicators: ATR, moving averages, momentum, regime | Exists |
-| 3 | `signals` | Strategy interface and `trend-momentum` reference strategy | Exists |
+| 1 | `data` | Providers (bars, rates, SEC EDGAR fundamentals), quality gate, Parquet snapshots, as-of `MarketView` | Exists |
+| 2 | `features` | Indicators: ATR, moving averages, momentum, RSI, volatility, regime | Exists |
+| 3 | `signals` | Polymorphic signal strategies (`trend-momentum`, `pullback-uptrend`, `relative-strength`, `lowest-pe-sector`) | Exists |
 | 4 | `portfolio` | Equal-risk sizing, concentration limits, candidate selection | Exists |
 | 5 | `risk` | Stops, staged take-profit lifecycle, circuit breakers | Exists |
 | 6 | `engine` | `decide()`: pure decision path shared by backtest and live | Exists |

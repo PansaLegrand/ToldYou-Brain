@@ -35,6 +35,8 @@ Market data is never committed; it is large and usually licensed.
 $TOLDYOU_DATA_DIR/
 ├── raw/yfinance/<SYMBOL>_bars.parquet            # per-symbol unadjusted raw cache
 ├── raw/yfinance/<SYMBOL>_actions.parquet         # per-symbol split & dividend cache
+├── raw/sec_edgar/company_tickers.json            # SEC CIK directory cache
+├── raw/sec_edgar/<SYMBOL>_fundamentals.parquet   # first-filed 10-Q/10-K diluted EPS cache
 ├── snapshots/
 │   ├── aliases.json                              # human-readable aliases -> snapshot_id
 │   ├── latest                                    # pointer to default snapshot_id
@@ -42,6 +44,7 @@ $TOLDYOU_DATA_DIR/
 │       ├── manifest.json                         # SHA-256 hashes, counts, quality grade
 │       ├── bars.parquet                          # immutable unadjusted OHLCV
 │       ├── corporate_actions.parquet             # splits & cash dividends
+│       ├── fundamentals.parquet                  # point-in-time EPS keyed by available_at
 │       └── rates.parquet                         # cash yield series (T-bill)
 └── runs/<run_id>/                                # backtest, validation, and live artefacts
 ```

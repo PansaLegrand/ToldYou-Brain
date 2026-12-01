@@ -22,10 +22,14 @@ from toldyou_brain.core import Symbol, ToldYouError
 from toldyou_brain.data import (
     BarProvider,
     CsvDirBarProvider,
+    CsvFundamentalsProvider,
     CsvRateProvider,
     FredCsvRateProvider,
+    FundamentalsProvider,
     RateProvider,
+    SecEdgarFundamentalsProvider,
     SyntheticBarProvider,
+    SyntheticFundamentalsProvider,
     SyntheticRateProvider,
     YFinanceBarProvider,
     list_snapshots,
@@ -86,15 +90,23 @@ def _cmd_profile_fingerprint(args: argparse.Namespace) -> int:
 
 def _select_providers(
     provider_name: str, data_dir: Path, csv_dir: Path | None
-) -> tuple[BarProvider, RateProvider]:
+) -> tuple[BarProvider, RateProvider, FundamentalsProvider]:
     if provider_name == "synthetic":
-        return SyntheticBarProvider(), SyntheticRateProvider()
+        return SyntheticBarProvider(), SyntheticRateProvider(), SyntheticFundamentalsProvider()
     if provider_name == "yfinance":
-        return YFinanceBarProvider(cache_dir=data_dir / "raw" / "yfinance"), FredCsvRateProvider()
+        return (
+            YFinanceBarProvider(cache_dir=data_dir / "raw" / "yfinance"),
+            FredCsvRateProvider(),
+            SecEdgarFundamentalsProvider(cache_dir=data_dir / "raw" / "sec_edgar"),
+        )
     if provider_name == "csv":
         if csv_dir is None:
             raise ToldYouError("--csv-dir is required when --provider=csv")
-        return CsvDirBarProvider(csv_dir), CsvRateProvider(csv_dir)
+        return (
+            CsvDirBarProvider(csv_dir),
+            CsvRateProvider(csv_dir),
+            CsvFundamentalsProvider(csv_dir),
+        )
     raise ToldYouError(f"unsupported provider: {provider_name}")
 
 
@@ -121,27 +133,51 @@ def _cmd_data_ingest(args: argparse.Namespace) -> int:
         calendar_days = ceil(min_sessions * 1.60) + 20
         start_date = end_date - timedelta(days=calendar_days)
 
-        bar_provider, rate_provider = _select_providers(args.provider, data_dir, args.csv_dir)
+        bar_provider, rate_provider, fund_provider = _select_providers(
+            args.provider, data_dir, args.csv_dir
+        )
         symbols: list[Symbol] = sorted({sym for prof in profiles for sym in prof.required_symbols})
         bars, actions = bar_provider.fetch_bars_and_actions(symbols, start=start_date, end=end_date)
         rates = rate_provider.fetch_rates(
             profiles[0].allocation.cash_yield_series, start=start_date, end=end_date
         )
+        fund_symbols: list[Symbol] = sorted(
+            {
+                sym
+                for prof in profiles
+                if args.with_fundamentals or prof.signal.requires_fundamentals
+                for sym in prof.required_symbols
+            }
+        )
+        need_fundamentals = bool(fund_symbols)
+        fundamentals = (
+            fund_provider.fetch_fundamentals(fund_symbols, start=start_date, end=end_date)
+            if need_fundamentals
+            else []
+        )
+        providers = [bar_provider.name, rate_provider.name]
+        grades = [bar_provider.quality_grade, rate_provider.quality_grade]
+        if need_fundamentals:
+            providers.append(fund_provider.name)
+            grades.append(fund_provider.quality_grade)
+
         summary = validate_dataset(
             bars=bars,
             rates=rates,
             required_symbols=symbols,
             min_sessions=min_sessions,
             corporate_actions=actions,
+            fundamentals=fundamentals,
         )
         manifest = write_snapshot(
             data_dir=data_dir,
             bars=bars,
             rates=rates,
             summary=summary,
-            providers=[bar_provider.name, rate_provider.name],
-            grades=[bar_provider.quality_grade, rate_provider.quality_grade],
+            providers=providers,
+            grades=grades,
             corporate_actions=actions,
+            fundamentals=fundamentals,
         )
         if args.alias:
             set_snapshot_alias(data_dir, args.alias, manifest.snapshot_id)
@@ -150,10 +186,12 @@ def _cmd_data_ingest(args: argparse.Namespace) -> int:
         return 1
 
     alias_note = f" alias={args.alias}" if args.alias else ""
+    fund_note = f" fundamentals={summary.fundamental_points}" if summary.fundamental_points else ""
     print(
         f"OK   snapshot={manifest.snapshot_id}{alias_note} grade={manifest.quality_grade.value} "
         f"symbols={summary.symbol_count} bars={summary.total_bars} "
-        f"actions={summary.corporate_actions} range={summary.first_session}..{summary.last_session}"
+        f"actions={summary.corporate_actions}{fund_note} "
+        f"range={summary.first_session}..{summary.last_session}"
     )
     return 0
 
@@ -338,6 +376,11 @@ def build_parser() -> argparse.ArgumentParser:
     ingest.add_argument("--end", type=str, default=None, help="end session YYYY-MM-DD")
     ingest.add_argument("--sessions", type=int, default=None, help="override evaluation sessions")
     ingest.add_argument("--alias", type=str, default=None, help="assign reusable alias to snapshot")
+    ingest.add_argument(
+        "--with-fundamentals",
+        action="store_true",
+        help="also fetch point-in-time SEC EDGAR / synthetic fundamentals",
+    )
     ingest.add_argument("--data-dir", type=Path, default=None)
     ingest.set_defaults(handler=_cmd_data_ingest)
 
