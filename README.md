@@ -158,19 +158,21 @@ drawdown circuit breaker:
 
 | Window | `SPY` Return | `core70` (`0.3.0`) | `core70-wise` (`0.2.0`) | `value8-pe` (`0.1.0`) | `value8-pe-trend` (`0.1.0`) |
 | --- | --- | --- | --- | --- | --- |
-| **Full 5-Year** (`2021-11-22 → 2026-11-30`, 1,260d) | +67.59% | +7.29% CAGR / 9.81% DD (\$142.2k) | **+10.05% CAGR / 7.10% DD (\$161.4k)** | +5.30% CAGR / 7.11% DD (\$129.5k) | +4.46% CAGR / **6.96% DD** (\$124.4k) |
-| **2022 Bear Market** (`2022-01-03 → 2022-12-30`, 251d) | -18.65% | -9.61% CAGR / 9.81% DD | -6.48% CAGR / **6.74% DD** | **-3.28% CAGR** / 6.77% DD | -4.56% CAGR / 7.16% DD |
-| **2023–2024 Bull Market** (`2023-01-03 → 2024-12-31`, 502d) | +58.24% | +16.41% CAGR / 5.47% DD | **+19.93% CAGR** / 6.19% DD | +6.06% CAGR / 8.04% DD | +10.31% CAGR / **5.87% DD** |
-| **Recent 1-Year** (`2025-11-28 → 2026-11-30`, 252d) | +8.40% | +9.07% CAGR / **3.99% DD** | +7.07% CAGR / 4.10% DD | **+12.69% CAGR** / 4.54% DD | +4.52% CAGR / 6.20% DD |
+| **Full 5-Year** (`2021-11-22 → 2026-11-30`, 1,260d) | +67.59% | +4.63% CAGR / **6.66% DD** (\$125.4k) | **+10.05% CAGR** / 7.10% DD (\$161.4k) | +5.30% CAGR / 7.11% DD (\$129.5k) | +4.46% CAGR / 6.96% DD (\$124.4k) |
+| **2022 Bear Market** (`2022-01-03 → 2022-12-30`, 251d) | -18.65% | **+1.84% CAGR / 6.44% DD** | -6.48% CAGR / 6.74% DD | -3.28% CAGR / 6.77% DD | -4.56% CAGR / 7.16% DD |
+| **2023–2024 Bull Market** (`2023-01-03 → 2024-12-31`, 502d) | +58.24% | +11.73% CAGR / 6.87% DD | **+19.93% CAGR** / 6.19% DD | +6.06% CAGR / 8.04% DD | +10.31% CAGR / **5.87% DD** |
+| **Recent 1-Year** (`2025-11-28 → 2026-11-30`, 252d) | +8.40% | +0.30% CAGR / 5.15% DD | +7.07% CAGR / **4.10% DD** | **+12.69% CAGR** / 4.54% DD | +4.52% CAGR / 6.20% DD |
 
 Key empirical takeaways (full reports in [`docs/experiments/`](docs/experiments/README.md)):
 - **Falsifying the 70% win-rate hypothesis:** Real parent round-trip win rates sit at **37%–45%**,
   not 70%. Profitability comes from **positive payoff asymmetry** (`+1.5R` / `+3.0R` partial banking
   plus long-term `SMA120` + PnL-cushion bull runners in `core70-wise`, which rode `NVDA +110%`,
   `META +91%`, and `CAT +86%`) combined with strict loss containment.
-- **Bear-market survival:** During 2022 (`SPY -18.65%`, peak-to-trough `-24.5%`), the 30% T-bill
-  floor, 20% bear-regime new-entry cap (`SPY <= SMA200`), and 5% circuit breaker held `core70-wise`
-  max drawdown to **6.74%** and `value8-pe` to **6.77%** (`-3.28%` full-year return).
+- **Bear-market survival:** During 2022 (`SPY -18.65%`, peak-to-trough `-24.5%`), every profile
+  kept max drawdown between **6.44% and 7.16%**. The original `core70` (2-tranche `staged` exits)
+  actually finished the year **positive (+1.84%)**, ahead of `core70-wise` (`-6.48%`) and
+  `value8-pe` (`-3.28%`): its quicker profit-taking suits choppy bear markets, while
+  `core70-wise`'s wide-room runners pay off in sustained bull trends.
 - **Value vs. Momentum complementarity:** Pure lowest-P/E (`value8-pe`) beat `core70-wise` in both
   the 2022 rate-hike bear market (`-3.28%` vs `-6.48%`) and the 2025–2026 value-rotation year
   (`+12.69%` vs `+7.07%`), while lagging in the 2023–2024 AI bull market (`+6.06%` vs `+19.93%`) due
