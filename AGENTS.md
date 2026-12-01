@@ -6,6 +6,7 @@ Instructions for AI coding agents (and a quick brief for humans) working in this
 
 - `docs/architecture.md`: layers, the functional core, determinism rules.
 - `docs/strategy/README.md`: how strategy profiles change.
+- `docs/decision-api.md`: Phase 6 HTTP Decision API (`v0.2`) and cross-repo build sequence with `ToldYou-Broker`.
 - `docs/README.md`: which document to update for each kind of change.
 
 ## Hard rules

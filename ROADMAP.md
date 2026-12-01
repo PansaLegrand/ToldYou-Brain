@@ -131,7 +131,12 @@ every winning strategy before trusting it.
 - ✅ Seeded Monte Carlo trade resampling (5th/50th/95th percentile returns & max drawdown, plus
   probability of breaching the 8% ceiling)
 - ✅ Multi-year stress windows (2022 bear market + 2023–2026 bull/rotational regimes) tested via
-  `--sessions`; survivorship-free paid provider adapter remains open before live promotion
+  `--sessions` and `--start`/`--end`
+- ⬜ **5.6 Survivorship-Free Bar Provider Adapter (`src/toldyou_brain/data/providers.py`):**
+  - Implement a paid EOD adapter (`TiingoBarProvider` or `NorgateBarProvider`) behind `BarProvider`
+    including delisted symbols, emitting `QualityGrade.RESEARCH` / `VALIDATED` (cross-checked)
+  - Required to pass `data_quality_validated` in `toldyou validate` and unlock `SAFE-05` (`mode = "live"`)
+    in `ToldYou-Broker`
 
 **Exit criteria:** a written validation report in `docs/experiments/` stating, with out-of-sample
 evidence, whether a candidate profile meets ≥ 15% CAGR with ≤ 8% max drawdown — and if not, which

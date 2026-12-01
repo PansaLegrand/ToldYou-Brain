@@ -47,9 +47,44 @@ imports may enter `Layer 6` or lower.
 | 8 | `src/toldyou_brain/validation/parity.py` | Replay helper comparing `ToldYou-Broker` paper execution logs against `run_backtest()` on the same snapshot |
 | 9 | `src/toldyou_brain/cli.py` | Add `toldyou schema export` and `toldyou serve` subcommands |
 
+### 2.1 Exact `target_stops` derivation rules (`live/server.py`)
+
+`engine.decide()` already returns `(decision.intents, decision.surviving_positions)`. Assemble
+`DecisionResponse.target_stops` (`tuple[StopSyncInstruction, ...]`) deterministically in symbol
+order using these exact rules:
+
+1. **Surviving positions (`pos` in `decision.surviving_positions`):**
+   - Look up `prev = prev_positions_by_symbol[pos.symbol]`.
+   - Enforce monotonic long stop: `effective_stop = max(prev.current_stop, pos.current_stop)`.
+   - Set `reason`:
+     - `"breakeven_stop"` if `prev.stage == "entered"` and `pos.stage in ("scaled_out", "runner")`
+       and `effective_stop >= pos.entry_price`,
+     - `"ratchet_stop"` if `effective_stop > prev.current_stop`,
+     - `"keep_stop"` if `effective_stop == prev.current_stop`.
+   - Emit `StopSyncInstruction(symbol=pos.symbol, sector=pos.sector, target_quantity=pos.quantity, stop_price=effective_stop, stage=pos.stage, sessions_held=pos.sessions_held, highest_close=pos.highest_close, reason=reason)`.
+2. **Newly entered positions (`intent` in `decision.intents` where `intent.side == Side.BUY`):**
+   - Look up `ref_px = view.latest_bar(intent.symbol, adjusted=False).close` (also stored on
+     `intent.reference_price`) and `sector = profile.universe.leaders[intent.symbol]`.
+   - Emit `StopSyncInstruction(symbol=intent.symbol, sector=sector, target_quantity=intent.quantity, stop_price=intent.protective_stop, stage=PositionStage.ENTERED, sessions_held=0, highest_close=ref_px, reason="new_entry_stop")`.
+3. **Fully exited positions (`prev.symbol` not in `surviving_positions`):**
+   - Omit from `target_stops` (the full-exit `SELL` intent in `decision.intents` closes the position
+     and cancels its paired GTC stop via `OCA` in `ToldYou-Broker`).
+
 ---
 
-## 3. HTTP endpoints & fail-closed status codes
+## 3. Cross-repo execution order (for incoming developers)
+
+| Order | Repository | Milestone | What to build & verify |
+| --- | --- | --- | --- |
+| **1** | `ToldYou-Brain` | `6.1` | Upgrade `contracts/models.py` to `v0.2` + `toldyou schema export --out <dir>` |
+| **2** | `ToldYou-Brain` | `6.2–6.3` | Build `live/server.py` (`toldyou serve`) + `tests/unit/test_decision_api.py` |
+| **3** | `ToldYou-Broker` | `P1–P5` | Implement `storage` → `brain_client` + `safety` → `ibkr` + `reconcile` → `planner` + `execution` → `daemon` (per `ToldYou-Broker/docs/implementation-spec.md`) |
+| **4** | Both repos | `6.4` / `P6` | Run 20-session macOS IB Paper soak + `parity` verification (`<= 8 bps` median open slippage) |
+| **5** | `ToldYou-Brain` | `5.6` | Add paid survivorship-free `BarProvider` (`validated` grade) before any live `U*` account run |
+
+---
+
+## 4. HTTP endpoints & fail-closed status codes
 
 Default bind address is loopback **`127.0.0.1:8787`**. Every endpoint requires
 `Authorization: Bearer <TOLDYOU_BRAIN_API_KEY>` (rejecting startup if `TOLDYOU_BRAIN_API_KEY` is
@@ -107,9 +142,9 @@ to recover cleanly from network timeouts without re-POSTing.
 
 ---
 
-## 4. How we will test Phase 6 (and what to expect)
+## 5. How we will test Phase 6 (and what to expect)
 
-### 4.1 Automated CI tests (`tests/unit/test_decision_api.py` & `test_schema_export.py`)
+### 5.1 Automated CI tests (`tests/unit/test_decision_api.py` & `test_schema_export.py`)
 
 Using FastAPI/Starlette `TestClient` against synthetic frozen snapshots (zero network or broker
 needed):
@@ -125,7 +160,7 @@ needed):
 | Same session `POST /v1/decisions` with mutated cash/positions | `409 Conflict` idempotency collision |
 | `toldyou schema export` output loaded by `ToldYou-Broker` `contracts` | 100% bidirectional JSON validation agreement |
 
-### 4.2 End-to-end macOS Paper Soak (with `ToldYou-Broker`)
+### 5.2 End-to-end macOS Paper Soak (with `ToldYou-Broker`)
 
 Once Phase 6 here and Phases 1–5 in `ToldYou-Broker` are green:
 
