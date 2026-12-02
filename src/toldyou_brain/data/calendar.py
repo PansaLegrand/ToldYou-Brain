@@ -49,3 +49,20 @@ def decision_timestamps_utc(decision_session: date) -> tuple[datetime, datetime]
     nxt = next_nyse_session(decision_session)
     valid_until = datetime(nxt.year, nxt.month, nxt.day, 21, 0, tzinfo=UTC)
     return created_at, valid_until
+
+
+def expected_completed_nyse_session(at_utc: datetime, grace_minutes: int = 15) -> date:
+    """Return the most recent NYSE session whose close (+ ``grace_minutes``) is ``<= at_utc``."""
+    if at_utc.tzinfo is None:
+        raise ValueError("at_utc must be timezone-aware")
+    utc_now = at_utc.astimezone(UTC)
+    cal = _xnys()
+    candidates = nyse_sessions(
+        utc_now.date() - timedelta(days=14), utc_now.date() + timedelta(days=1)
+    )
+    grace = timedelta(minutes=grace_minutes)
+    for sess in reversed(candidates):
+        close_dt: datetime = cal.session_close(sess.isoformat()).to_pydatetime().astimezone(UTC)
+        if close_dt + grace <= utc_now:
+            return sess
+    return candidates[0] if candidates else utc_now.date()

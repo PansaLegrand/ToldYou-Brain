@@ -1,4 +1,4 @@
-"""Core contract models between ToldYou-Brain and an external executor."""
+"""Core contract models (Schema v0.2) between ToldYou-Brain and ToldYou-Broker."""
 
 from datetime import date, datetime
 from decimal import Decimal
@@ -14,9 +14,21 @@ from pydantic import (
     model_validator,
 )
 
-from toldyou_brain.core import ExitReason, Side, Symbol, parse_symbol
+from toldyou_brain.core import ExitReason, QualityGrade, Side, Symbol, parse_symbol, to_decimal
 
-CONTRACT_SCHEMA_VERSION: Literal["0.1"] = "0.1"
+CONTRACT_SCHEMA_VERSION: Literal["0.2"] = "0.2"
+
+
+def _strict_dec(value: object) -> Decimal:
+    if isinstance(value, Decimal | int | str):
+        return to_decimal(value)
+    raise ValueError(f"expected Decimal or base-10 string, got {type(value).__name__}")
+
+
+def _opt_strict_dec(value: object) -> Decimal | None:
+    if value is None:
+        return None
+    return _strict_dec(value)
 
 
 class OrderType(StrEnum):
@@ -50,7 +62,7 @@ class OrderIntent(BaseModel):
 
     model_config = ConfigDict(frozen=True, extra="forbid")
 
-    schema_version: Literal["0.1"] = CONTRACT_SCHEMA_VERSION
+    schema_version: Literal["0.1", "0.2"] = CONTRACT_SCHEMA_VERSION
     intent_id: str = Field(min_length=1)
     run_id: str = Field(min_length=1)
     session: date
@@ -61,6 +73,7 @@ class OrderIntent(BaseModel):
     quantity: int = Field(gt=0)
     order_type: OrderType
     limit_price: Decimal | None = Field(default=None, gt=0)
+    reference_price: Decimal | None = Field(default=None, gt=0)
     protective_stop: Decimal | None = Field(default=None, gt=0)
     reason: IntentReason
     rationale: str = Field(min_length=1)
@@ -74,6 +87,17 @@ class OrderIntent(BaseModel):
             raise ValueError("symbol must be a string")
         return parse_symbol(value)
 
+    @field_validator(
+        "limit_price",
+        "reference_price",
+        "protective_stop",
+        "risk_at_stop_pct_equity",
+        mode="before",
+    )
+    @classmethod
+    def _no_float(cls, value: object) -> Decimal | None:
+        return _opt_strict_dec(value)
+
     @model_validator(mode="after")
     def _check_order(self) -> Self:
         if self.created_at.tzinfo is None or self.valid_until.tzinfo is None:
@@ -84,11 +108,53 @@ class OrderIntent(BaseModel):
             raise ValueError("LIMIT intent requires limit_price")
         if self.order_type is OrderType.MARKET and self.limit_price is not None:
             raise ValueError("MARKET intent must not set limit_price")
+        if (
+            self.side is Side.BUY
+            and self.protective_stop is not None
+            and self.reference_price is not None
+            and self.protective_stop >= self.reference_price
+        ):
+            raise ValueError("BUY protective_stop must be below reference_price")
         return self
 
-    @field_serializer("limit_price", "protective_stop", "risk_at_stop_pct_equity")
+    @field_serializer(
+        "limit_price", "reference_price", "protective_stop", "risk_at_stop_pct_equity"
+    )
     def _serialise_decimal(self, value: Decimal | None) -> str | None:
         return None if value is None else format(value, "f")
+
+
+class StopSyncInstruction(BaseModel):
+    """Post-decision target GTC protective stop state for one surviving long position."""
+
+    model_config = ConfigDict(frozen=True, extra="forbid")
+
+    symbol: Symbol
+    sector: str = Field(min_length=1)
+    target_quantity: int = Field(gt=0)
+    stop_price: Decimal = Field(gt=0)
+    stage: PositionStage
+    sessions_held: int = Field(ge=0)
+    highest_close: Decimal = Field(gt=0)
+    reason: Literal["keep_stop", "ratchet_stop", "breakeven_stop", "new_entry_stop"] = (
+        "ratchet_stop"
+    )
+
+    @field_validator("symbol", mode="before")
+    @classmethod
+    def _canonical(cls, value: object) -> Symbol:
+        if not isinstance(value, str):
+            raise ValueError("symbol must be a string")
+        return parse_symbol(value)
+
+    @field_validator("stop_price", "highest_close", mode="before")
+    @classmethod
+    def _no_float(cls, value: object) -> Decimal:
+        return _strict_dec(value)
+
+    @field_serializer("stop_price", "highest_close")
+    def _serialise_decimal(self, value: Decimal) -> str:
+        return format(value, "f")
 
 
 class PositionRecord(BaseModel):
@@ -114,6 +180,11 @@ class PositionRecord(BaseModel):
             raise ValueError("symbol must be a string")
         return parse_symbol(value)
 
+    @field_validator("entry_price", "initial_stop", "current_stop", "highest_close", mode="before")
+    @classmethod
+    def _no_float(cls, value: object) -> Decimal:
+        return _strict_dec(value)
+
     @property
     def initial_r(self) -> Decimal:
         """Initial risk per share (``entry_price - initial_stop``)."""
@@ -135,7 +206,7 @@ class AccountSnapshot(BaseModel):
 
     model_config = ConfigDict(frozen=True, extra="forbid")
 
-    schema_version: Literal["0.1"] = CONTRACT_SCHEMA_VERSION
+    schema_version: Literal["0.1", "0.2"] = CONTRACT_SCHEMA_VERSION
     as_of: date
     cash: Decimal = Field(ge=0)
     equity_high_water_mark: Decimal = Field(gt=0)
@@ -143,6 +214,11 @@ class AccountSnapshot(BaseModel):
     rerisk_step: int = Field(default=0, ge=0, le=10)
     open_order_symbols: tuple[Symbol, ...] = ()
     positions: tuple[PositionRecord, ...] = ()
+
+    @field_validator("cash", "equity_high_water_mark", mode="before")
+    @classmethod
+    def _no_float(cls, value: object) -> Decimal:
+        return _strict_dec(value)
 
     @field_validator("open_order_symbols", mode="before")
     @classmethod
@@ -163,3 +239,70 @@ class AccountSnapshot(BaseModel):
     @field_serializer("cash", "equity_high_water_mark")
     def _serialise_decimal(self, value: Decimal) -> str:
         return format(value, "f")
+
+
+class DecisionResponse(BaseModel):
+    """Complete post-close decision envelope returned by ``POST /v1/decisions``."""
+
+    model_config = ConfigDict(frozen=True, extra="forbid")
+
+    schema_version: Literal["0.2"] = CONTRACT_SCHEMA_VERSION
+    run_id: str = Field(min_length=1)
+    session_as_of: date
+    created_at: datetime
+    valid_until: datetime
+    profile_name: str = Field(min_length=1)
+    profile_version: str = Field(min_length=1)
+    profile_fingerprint: str = Field(pattern=r"^sha256:[0-9a-f]{64}$")
+    snapshot_id: str = Field(min_length=1)
+    data_quality_grade: QualityGrade
+    regime_bullish: bool
+    equity: Decimal = Field(gt=0)
+    cash: Decimal = Field(ge=0)
+    next_equity_high_water_mark: Decimal = Field(gt=0)
+    breaker_active: bool
+    rerisk_step: int = Field(ge=0, le=10)
+    exposure_cap: Decimal = Field(ge=0, le=1)
+    intents: tuple[OrderIntent, ...] = ()
+    target_stops: tuple[StopSyncInstruction, ...] = ()
+    notes: tuple[str, ...] = ()
+
+    @field_validator("equity", "cash", "next_equity_high_water_mark", "exposure_cap", mode="before")
+    @classmethod
+    def _no_float(cls, value: object) -> Decimal:
+        return _strict_dec(value)
+
+    @model_validator(mode="after")
+    def _check_envelope(self) -> Self:
+        if self.created_at.tzinfo is None or self.valid_until.tzinfo is None:
+            raise ValueError("created_at and valid_until must be timezone-aware")
+        if self.valid_until <= self.created_at:
+            raise ValueError("valid_until must be after created_at")
+        seen_stops: set[Symbol] = set()
+        for stop in self.target_stops:
+            if stop.symbol in seen_stops:
+                raise ValueError(f"duplicate target_stops symbol: {stop.symbol}")
+            seen_stops.add(stop.symbol)
+        return self
+
+    @field_serializer("equity", "cash", "next_equity_high_water_mark", "exposure_cap")
+    def _serialise_decimal(self, value: Decimal) -> str:
+        return format(value, "f")
+
+
+class HealthResponse(BaseModel):
+    """Payload returned by ``GET /v1/health`` and ``POST /v1/ingest``."""
+
+    model_config = ConfigDict(frozen=True, extra="forbid")
+
+    status: Literal["ok", "degraded"]
+    service_version: str = Field(min_length=1)
+    schema_version: Literal["0.2"] = CONTRACT_SCHEMA_VERSION
+    profile_name: str = Field(min_length=1)
+    profile_version: str = Field(min_length=1)
+    profile_fingerprint: str = Field(pattern=r"^sha256:[0-9a-f]{64}$")
+    snapshot_id: str = Field(min_length=1)
+    data_quality_grade: QualityGrade
+    snapshot_last_session: date
+    expected_nyse_session: date
+    is_snapshot_fresh: bool

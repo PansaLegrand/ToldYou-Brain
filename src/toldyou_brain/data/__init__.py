@@ -2,6 +2,7 @@
 
 from toldyou_brain.data.calendar import (
     decision_timestamps_utc,
+    expected_completed_nyse_session,
     is_nyse_session,
     next_nyse_session,
     nyse_sessions,
@@ -57,6 +58,7 @@ __all__ = [
     "SyntheticRateProvider",
     "YFinanceBarProvider",
     "decision_timestamps_utc",
+    "expected_completed_nyse_session",
     "extract_edgar_eps_points",
     "is_nyse_session",
     "list_snapshots",

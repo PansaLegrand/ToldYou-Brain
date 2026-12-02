@@ -124,6 +124,8 @@ def decide(
             runner_ma_value=runner_ma,
         )
         if action.sell_shares > 0 and action.reason is not None:
+            raw_bar = view.latest_bar(pos.symbol, adjusted=False)
+            ref_px = raw_bar.close if raw_bar is not None else latest_bar.close
             intents.append(
                 OrderIntent(
                     intent_id=f"{effective_run_id}-{pos.symbol}-{seq:03d}",
@@ -135,6 +137,7 @@ def decide(
                     side=Side.SELL,
                     quantity=action.sell_shares,
                     order_type=OrderType.MARKET,
+                    reference_price=ref_px,
                     reason=action.reason,
                     rationale=action.rationale,
                     strategy=strategy_tag,
@@ -164,6 +167,8 @@ def decide(
         trim_laggards_first=laggards_first,
     )
     for red in reductions:
+        raw_red_bar = view.latest_bar(red.symbol, adjusted=False)
+        red_ref_px = raw_red_bar.close if raw_red_bar is not None else mark_prices.get(red.symbol)
         intents.append(
             OrderIntent(
                 intent_id=f"{effective_run_id}-{red.symbol}-{seq:03d}",
@@ -175,6 +180,7 @@ def decide(
                 side=Side.SELL,
                 quantity=red.sell_shares,
                 order_type=OrderType.MARKET,
+                reference_price=red_ref_px,
                 reason=red.reason,
                 rationale=red.rationale,
                 strategy=strategy_tag,
@@ -237,6 +243,8 @@ def decide(
         concentration=profile.concentration,
     )
     for entry in entries:
+        raw_entry_bar = view.latest_bar(entry.symbol, adjusted=False)
+        entry_ref_px = raw_entry_bar.close if raw_entry_bar is not None else entry.entry_price
         intents.append(
             OrderIntent(
                 intent_id=f"{effective_run_id}-{entry.symbol}-{seq:03d}",
@@ -248,6 +256,7 @@ def decide(
                 side=Side.BUY,
                 quantity=entry.shares,
                 order_type=OrderType.MARKET,
+                reference_price=entry_ref_px,
                 protective_stop=entry.initial_stop,
                 reason=IntentReason.ENTRY,
                 rationale=entry.rationale,

@@ -4,8 +4,8 @@ import argparse
 import json
 import sys
 from collections.abc import Sequence
-from datetime import UTC, date, datetime, timedelta
-from math import ceil
+from datetime import date
+from decimal import Decimal
 from pathlib import Path
 
 from toldyou_brain import __version__
@@ -17,30 +17,16 @@ from toldyou_brain.analytics import (
 )
 from toldyou_brain.backtest import run_backtest
 from toldyou_brain.config import ProfileError, fingerprint, load_profile
-from toldyou_brain.contracts import BacktestResult
-from toldyou_brain.core import Symbol, ToldYouError
+from toldyou_brain.contracts import BacktestResult, export_json_schemas
+from toldyou_brain.core import ToldYouError, to_decimal
 from toldyou_brain.data import (
-    BarProvider,
-    CsvDirBarProvider,
-    CsvFundamentalsProvider,
-    CsvRateProvider,
-    FredCsvRateProvider,
-    FundamentalsProvider,
-    RateProvider,
-    SecEdgarFundamentalsProvider,
-    SyntheticBarProvider,
-    SyntheticFundamentalsProvider,
-    SyntheticRateProvider,
-    YFinanceBarProvider,
     list_snapshots,
     load_snapshot,
-    nyse_sessions,
     resolve_data_dir,
     set_snapshot_alias,
-    validate_dataset,
-    write_snapshot,
 )
-from toldyou_brain.live import run_live_session
+from toldyou_brain.live import ingest_profiles_snapshot, run_live_session
+from toldyou_brain.live.server import create_decision_app
 from toldyou_brain.validation import render_validation_markdown, run_validation
 
 
@@ -88,99 +74,20 @@ def _cmd_profile_fingerprint(args: argparse.Namespace) -> int:
     return 0
 
 
-def _select_providers(
-    provider_name: str, data_dir: Path, csv_dir: Path | None
-) -> tuple[BarProvider, RateProvider, FundamentalsProvider]:
-    if provider_name == "synthetic":
-        return SyntheticBarProvider(), SyntheticRateProvider(), SyntheticFundamentalsProvider()
-    if provider_name == "yfinance":
-        return (
-            YFinanceBarProvider(cache_dir=data_dir / "raw" / "yfinance"),
-            FredCsvRateProvider(),
-            SecEdgarFundamentalsProvider(cache_dir=data_dir / "raw" / "sec_edgar"),
-        )
-    if provider_name == "csv":
-        if csv_dir is None:
-            raise ToldYouError("--csv-dir is required when --provider=csv")
-        return (
-            CsvDirBarProvider(csv_dir),
-            CsvRateProvider(csv_dir),
-            CsvFundamentalsProvider(csv_dir),
-        )
-    raise ToldYouError(f"unsupported provider: {provider_name}")
-
-
-def _latest_completed_nyse_session(anchor: date) -> date:
-    recent = nyse_sessions(anchor - timedelta(days=14), anchor)
-    return recent[-1] if recent else anchor
-
-
 def _cmd_data_ingest(args: argparse.Namespace) -> int:
     try:
         profiles = [load_profile(p) for p in args.profile]
         data_dir = resolve_data_dir(args.data_dir)
-        raw_end = (
-            date.fromisoformat(args.end)
-            if args.end is not None
-            else datetime.now(tz=UTC).date() - timedelta(days=1)
-        )
-        end_date = _latest_completed_nyse_session(raw_end)
-
-        min_sessions = max(
-            (args.sessions or prof.backtest.evaluation_sessions) + prof.warmup_sessions
-            for prof in profiles
-        )
-        calendar_days = ceil(min_sessions * 1.60) + 20
-        start_date = end_date - timedelta(days=calendar_days)
-
-        bar_provider, rate_provider, fund_provider = _select_providers(
-            args.provider, data_dir, args.csv_dir
-        )
-        symbols: list[Symbol] = sorted({sym for prof in profiles for sym in prof.required_symbols})
-        bars, actions = bar_provider.fetch_bars_and_actions(symbols, start=start_date, end=end_date)
-        rates = rate_provider.fetch_rates(
-            profiles[0].allocation.cash_yield_series, start=start_date, end=end_date
-        )
-        fund_symbols: list[Symbol] = sorted(
-            {
-                sym
-                for prof in profiles
-                if args.with_fundamentals or prof.signal.requires_fundamentals
-                for sym in prof.required_symbols
-            }
-        )
-        need_fundamentals = bool(fund_symbols)
-        fundamentals = (
-            fund_provider.fetch_fundamentals(fund_symbols, start=start_date, end=end_date)
-            if need_fundamentals
-            else []
-        )
-        providers = [bar_provider.name, rate_provider.name]
-        grades = [bar_provider.quality_grade, rate_provider.quality_grade]
-        if need_fundamentals:
-            providers.append(fund_provider.name)
-            grades.append(fund_provider.quality_grade)
-
-        summary = validate_dataset(
-            bars=bars,
-            rates=rates,
-            required_symbols=symbols,
-            min_sessions=min_sessions,
-            corporate_actions=actions,
-            fundamentals=fundamentals,
-        )
-        manifest = write_snapshot(
+        manifest, summary = ingest_profiles_snapshot(
+            profiles=profiles,
             data_dir=data_dir,
-            bars=bars,
-            rates=rates,
-            summary=summary,
-            providers=providers,
-            grades=grades,
-            corporate_actions=actions,
-            fundamentals=fundamentals,
+            provider_name=args.provider,
+            csv_dir=args.csv_dir,
+            raw_end=_parse_opt_date(args.end),
+            sessions=args.sessions,
+            alias=args.alias,
+            with_fundamentals=args.with_fundamentals,
         )
-        if args.alias:
-            set_snapshot_alias(data_dir, args.alias, manifest.snapshot_id)
     except (ToldYouError, ValueError) as exc:
         print(f"FAIL {exc}", file=sys.stderr)
         return 1
@@ -331,12 +238,51 @@ def _cmd_decide(args: argparse.Namespace) -> int:
         "regime_bullish": out.decision.regime_bullish,
         "breaker_active": out.decision.breaker.breaker_active,
         "intents_count": len(out.decision.intents),
+        "target_stops_count": len(out.response.target_stops),
         "intents_path": str(out.intents_path),
+        "response_path": str(out.response_path),
         "audit_path": str(out.audit_path),
         "intents": [intent.model_dump(mode="json") for intent in out.decision.intents],
+        "target_stops": [s.model_dump(mode="json") for s in out.response.target_stops],
     }
     print(json.dumps(payload, indent=2))
     return 0
+
+
+def _cmd_schema_export(args: argparse.Namespace) -> int:
+    try:
+        written = export_json_schemas(args.out)
+    except OSError as exc:
+        print(f"FAIL {exc}", file=sys.stderr)
+        return 1
+    print(f"OK   exported {len(written)} contract schema files to {args.out}")
+    return 0
+
+
+def _cmd_serve(args: argparse.Namespace) -> int:
+    try:
+        profile = load_profile(args.profile)
+        data_dir = resolve_data_dir(args.data_dir)
+        max_turn = to_decimal(args.max_turnover)
+        if max_turn <= Decimal(0) or max_turn > Decimal("2.0"):
+            raise ToldYouError("--max-turnover must be in (0, 2.0]")
+        app = create_decision_app(
+            profile=profile,
+            data_dir=data_dir,
+            snapshot_id=args.snapshot,
+            allow_insecure_local=args.allow_insecure_local,
+            provider_name=args.provider,
+            csv_dir=args.csv_dir,
+            max_turnover_pct=max_turn,
+        )
+    except (ToldYouError, ValueError) as exc:
+        print(f"FAIL {exc}", file=sys.stderr)
+        return 1
+
+    import uvicorn  # pragma: no cover - blocking ASGI event loop
+
+    uvicorn.run(app, host=args.host, port=args.port)  # pragma: no cover
+    return 0  # pragma: no cover
 
 
 def build_parser() -> argparse.ArgumentParser:
@@ -432,6 +378,38 @@ def build_parser() -> argparse.ArgumentParser:
     dec.add_argument("--account", type=Path, default=None, help="executor AccountSnapshot JSON")
     dec.add_argument("--data-dir", type=Path, default=None)
     dec.set_defaults(handler=_cmd_decide)
+
+    schema = commands.add_parser("schema", help="export versioned wire contract JSON Schemas")
+    schema_sub = schema.add_subparsers(dest="schema_command", required=True)
+    schema_exp = schema_sub.add_parser("export", help="write JSON Schemas + manifest to a folder")
+    schema_exp.add_argument("--out", required=True, type=Path, help="target directory")
+    schema_exp.set_defaults(handler=_cmd_schema_export)
+
+    srv = commands.add_parser("serve", help="run the HTTP Decision API for ToldYou-Broker")
+    srv.add_argument("--profile", required=True, type=Path)
+    srv.add_argument("--snapshot", type=str, default=None, help="pin snapshot id or alias")
+    srv.add_argument("--host", type=str, default="127.0.0.1", help="bind host (default: 127.0.0.1)")
+    srv.add_argument("--port", type=int, default=8787, help="bind port (default: 8787)")
+    srv.add_argument(
+        "--provider",
+        choices=("yfinance", "synthetic", "csv"),
+        default="yfinance",
+        help="market data provider for POST /v1/ingest",
+    )
+    srv.add_argument("--csv-dir", type=Path, default=None)
+    srv.add_argument(
+        "--max-turnover",
+        type=str,
+        default="0.85",
+        help="max single-session gross turnover fraction (default: 0.85)",
+    )
+    srv.add_argument(
+        "--allow-insecure-local",
+        action="store_true",
+        help="allow running without TOLDYOU_BRAIN_API_KEY (local dev only)",
+    )
+    srv.add_argument("--data-dir", type=Path, default=None)
+    srv.set_defaults(handler=_cmd_serve)
 
     return parser
 

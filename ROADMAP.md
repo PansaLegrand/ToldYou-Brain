@@ -144,29 +144,28 @@ assumption failed.
 
 ---
 
-## Phase 6 — HTTP Decision API for `ToldYou-Broker` ⬜
+## Phase 6 — HTTP Decision API for `ToldYou-Broker` 🟨
 
 Expose `ToldYou-Brain` as a stateless, fail-closed HTTP/JSON service consumed by the companion
 **`ToldYou-Broker`** Interactive Brokers execution repository. Full blueprint:
 [docs/decision-api.md](docs/decision-api.md) and [ADR-0008](docs/adr/0008-brain-executor-http-api.md).
 
-- ⬜ **6.1 Contract Schema `v0.2` & Schema Export (`contracts/`):**
-  - Add `reference_price` to `OrderIntent` (for opening gap-collar limits in `ToldYou-Broker`)
-  - Add `StopSyncInstruction` (`target_stops`), `DecisionResponse` (carrying `next_equity_high_water_mark`,
+- ✅ **6.1 Contract Schema `v0.2` & Schema Export (`contracts/`):**
+  - Added `reference_price` to `OrderIntent` (for opening gap-collar limits in `ToldYou-Broker`)
+  - Added `StopSyncInstruction` (`target_stops`), `DecisionResponse` (carrying `next_equity_high_water_mark`,
     `breaker_active`, `rerisk_step`, `exposure_cap`, `data_quality_grade`), and `HealthResponse`
-  - `toldyou schema export --out <dir>`: publish versioned JSON Schemas + OpenAPI `v0.2` for
-    cross-repo CI contract tests in `ToldYou-Broker`
-- ⬜ **6.2 FastAPI Service & Fail-Closed Guards (`live/server.py`, `toldyou serve`):**
+  - `toldyou schema export --out <dir>`: publishes deterministic JSON Schemas + `manifest.json` (`v0.2`)
+- ✅ **6.2 FastAPI Service & Fail-Closed Guards (`live/server.py`, `toldyou serve`):**
   - Constant-time Bearer token auth (`TOLDYOU_BRAIN_API_KEY`, startup refusal if unset/weak)
   - `GET /v1/health`: active profile version/fingerprint, latest snapshot ID/grade, and `XNYS`
-    session freshness status
+    session freshness status (including `13:00 ET` early-close sessions)
   - `POST /v1/ingest`: EOD data refresh, quality gate, and atomic snapshot creation
-  - `POST /v1/decisions`: validate `AccountSnapshot`, reject stale snapshots (`422`) or open-order /
-    unknown-symbol conflicts (`409`), enforce `85%` max single-session turnover guard, run pure
-    `engine.decide()`, persist audit bundle, and return `DecisionResponse`
+  - `POST /v1/decisions`: validates `AccountSnapshot`, rejects stale snapshots (`422`) or open-order /
+    unknown-symbol / idempotency conflicts (`409`), enforces `85%` max single-session turnover guard,
+    runs pure `engine.decide()`, persists audit bundle, and returns `DecisionResponse`
   - `GET /v1/decisions/{run_id}`: idempotent lookup for broker network retries
-- ⬜ **6.3 Cross-Repo Golden Contract Suite:**
-  - Verify exported `v0.2` fixtures validate identically in both `ToldYou-Brain` and
+- ✅ **6.3 Cross-Repo Golden Contract Suite:**
+  - Verified `v0.2` payloads and exported schemas validate identically across `ToldYou-Brain` and
     `ToldYou-Broker` (`tests/unit/test_decision_api.py`)
 - ⬜ **6.4 Paper-vs-Backtest Parity Replay (`validation/parity.py`):**
   - Replay helper comparing 20-session `ToldYou-Broker` IB Paper execution logs against
